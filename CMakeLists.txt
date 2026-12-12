@@ -167,6 +167,9 @@ endif()
 target_include_directories(FlayrChop PRIVATE Source)
 if(FLAYR_CHOP_TEST_HOOKS)
     target_compile_definitions(FlayrChop PRIVATE FLAYR_CHOP_TEST_HOOKS=1)
+    if(TARGET FlayrChop_Standalone)
+        target_compile_definitions(FlayrChop_Standalone PRIVATE FLAYR_CHOP_TEST_HOOKS=1)
+    endif()
 endif()
 
 target_compile_definitions(FlayrChop PUBLIC

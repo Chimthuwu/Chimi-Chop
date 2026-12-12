@@ -158,8 +158,11 @@ FlayrChopProcessor::FlayrChopProcessor()
         loadFile (juce::File (juce::String::fromUTF8 (path)));
     // Or a folder into the multisampler, which has no editor yet: one file plays across the keyboard,
     // from C3 (60); several get a key each, from C2 (48) up.
-    if (const auto* path = std::getenv ("FLAYR_CHOP_AUTOLOAD_MULTI"))
-    {
+    // Later, because the standalone app restores its last session right after this.
+    juce::MessageManager::callAsync ([this, alive = std::weak_ptr<int> (lifetime)] {
+        const auto* path = std::getenv ("FLAYR_CHOP_AUTOLOAD_MULTI");
+        if (path == nullptr || alive.expired())
+            return;
         auto files = juce::File (juce::String::fromUTF8 (path)).findChildFiles (juce::File::findFiles, false);
         files.sort();
         const auto assets = multisampler.importFiles (files).assets;
@@ -172,7 +175,7 @@ FlayrChopProcessor::FlayrChopProcessor()
             multisampler.addZone (z);
         }
         multisampler.setEngine (chop::ms::Engine::Multisampler);
-    }
+    });
 #endif
 }
 
