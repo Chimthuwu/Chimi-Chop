@@ -257,6 +257,18 @@ if(FLAYR_CHOP_BUILD_TESTS)
     flayr_chop_use_browser(hardening_test)
     add_test(NAME hardening_test COMMAND hardening_test)
 
+    # The chopper's sound against renders recorded before the multisampler was added.
+    juce_add_console_app(golden_chopper_test PRODUCT_NAME "golden_chopper_test")
+    target_sources(golden_chopper_test PRIVATE tests/golden_chopper_test.cpp ${FLAYR_CHOP_SOURCES})
+    target_include_directories(golden_chopper_test PRIVATE Source)
+    target_compile_definitions(golden_chopper_test PRIVATE
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(golden_chopper_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
+        signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
+    flayr_chop_use_browser(golden_chopper_test)
+    add_test(NAME golden_chopper_test COMMAND golden_chopper_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+
     # The release script's checks of CI-built release files and of the draft after upload, against a
     # fake gh (pass and fail-closed cases).
     find_program(FLAYR_CHOP_BASH bash)
