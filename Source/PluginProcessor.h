@@ -7,6 +7,7 @@
 #include "Pattern.h"
 #include "Renderer.h"
 #include "SampleLoader.h"
+#include "msampler/Instrument.h"
 #include "ui/Theme.h"
 
 class FlayrChopProcessor : public juce::AudioProcessor,
@@ -191,6 +192,10 @@ public:
     bool exportBank (const juce::File& folder, int bankIndex, bool async = false);
     void cancelWork();
 
+    // The second engine: an instrument of zones, with its own samples, memory and saved state. It
+    // shares nothing with the pads. Nothing plays it yet.
+    chop::ms::Instrument& getMultisampler() { return multisampler; }
+
     // UI state, saved with the project.
     int selectedPad = 0;
     int selectionAnchor = 0; // where a shift-click range starts: the last pad picked without shift
@@ -322,13 +327,17 @@ private:
     juce::ValueTree cleanParameterState (const juce::ValueTree&) const;
     juce::ValueTree buildSampleState() const;
     juce::ValueTree buildUiState() const;
+    int multisamplerQuota() const;
     void refreshStateSnapshot();
     std::mutex stateMutex;
-    juce::ValueTree snapshotSample { "Sample" }, snapshotUi { "UI" };
+    juce::ValueTree snapshotSample { "Sample" }, snapshotUi { "UI" }, snapshotMultisampler { chop::ms::kStateTag };
+    std::pair<uint64_t, int> multisamplerSaved {}; // the revision and quota that one was made with
     std::unique_ptr<juce::MemoryBlock> pendingState; // restored off the message thread, not applied yet
     uint64_t stateGeneration = 0;
     int snapshotTicks = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
+
+    chop::ms::Instrument multisampler;
 
     // UI note queue into the audio thread.
     juce::AbstractFifo uiFifo { 256 };

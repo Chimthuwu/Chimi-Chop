@@ -137,6 +137,9 @@ set(FLAYR_CHOP_SOURCES
     Source/PluginEditor.cpp
     Source/Renderer.cpp
     Source/SampleLoader.cpp
+    Source/msampler/Assets.cpp
+    Source/msampler/Instrument.cpp
+    Source/msampler/State.cpp
     Source/ui/Theme.cpp
     Source/ui/AppearancePanel.cpp
     Source/ui/TransportBar.cpp
@@ -268,6 +271,19 @@ if(FLAYR_CHOP_BUILD_TESTS)
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
     flayr_chop_use_browser(golden_chopper_test)
     add_test(NAME golden_chopper_test COMMAND golden_chopper_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+
+    # The multisampler: its model, loading, memory, snapshots and saved state, and that none of it
+    # touches the chopper's.
+    juce_add_console_app(msampler_test PRODUCT_NAME "msampler_test")
+    target_sources(msampler_test PRIVATE tests/msampler_test.cpp ${FLAYR_CHOP_SOURCES})
+    target_include_directories(msampler_test PRIVATE Source)
+    target_compile_definitions(msampler_test PRIVATE
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(msampler_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
+        signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
+    flayr_chop_use_browser(msampler_test)
+    add_test(NAME msampler_test COMMAND msampler_test)
 
     # The release script's checks of CI-built release files and of the draft after upload, against a
     # fake gh (pass and fail-closed cases).
