@@ -11,6 +11,8 @@
 //   bits 3+4 (both) open the editor on the restored project and render it (macOS and Windows only:
 //          Linux CI machines have no display)
 //
+// The multisampler's element is restored too (its text sections, sample paths and loads).
+//
 // Invariant: a project the plug-in accepted must save back into a state it accepts again.
 
 #include "FuzzCommon.h"
@@ -32,7 +34,7 @@ void pumpUntilIdle (FlayrChopProcessor& p, double maxSeconds)
     const auto end = juce::Time::getMillisecondCounterHiRes() + maxSeconds * 1000.0;
     auto* mm = juce::MessageManager::getInstance();
     mm->runDispatchLoopUntil (1);
-    while (p.getBusy() != FlayrChopProcessor::Busy::None && juce::Time::getMillisecondCounterHiRes() < end)
+    while ((p.getBusy() != FlayrChopProcessor::Busy::None || p.getMultisampler().isLoading()) && juce::Time::getMillisecondCounterHiRes() < end)
         mm->runDispatchLoopUntil (2);
 }
 
@@ -99,6 +101,38 @@ std::vector<fuzz::Bytes> makeSeeds()
         p.chopModeUI = 3;
         p.getStateInformation (full);
     }
+    {
+        // The same project with an instrument: every section filled, two assets on one file.
+        FlayrChopProcessor p;
+        p.setStateInformation (full.getData(), (int) full.getSize());
+        auto& m = p.getMultisampler();
+        const auto in = m.importFiles ({ songFile, songFile });
+        chop::ms::Zone z;
+        z.name = "Zone";
+        z.uiGroup = m.addGroup (chop::ms::GroupKind::Ui, "Group");
+        z.mappingGroup = m.addGroup (chop::ms::GroupKind::Mapping, "Map");
+        z.roundRobin = m.addGroup (chop::ms::GroupKind::RoundRobin, "");
+        z.layer = m.addGroup (chop::ms::GroupKind::Layer, "");
+        z.loop = true;
+        for (const auto id : in.assets)
+        {
+            z.asset = id;
+            m.addZone (z);
+        }
+        m.setEngine (chop::ms::Engine::Multisampler);
+        pumpUntilIdle (p, 30.0);
+        juce::MemoryBlock withZones;
+        p.getStateInformation (withZones);
+        seeds.push_back (asInput (0, withZones, false));
+        seeds.push_back (asInput (4, withZones, false));
+    }
+    // Small ones, where a mutation is likely to hit a count or a field.
+    for (const char* branch : {
+             "format=\"1\" engine=\"multisampler\" instrument=\"1;,2,2,1,1,1,1\" assets=\"1;1,QQ,L3g,,,0,0,0\" groups=\"0\" "
+             "zones=\"1;1,1,0,0,0,0,QQ,0,0,127,0,0,1,127,0,0,0,10000,0,0,60,0,10000,0,0,0,-1,0,1,0,-1,0,0\"",
+             "format=\"2\" engine=\"x\" future=\"1;2,3\"",
+             "format=\"1\" engine=\"chopper\" instrument=\"1;,1,1,1,1,1,1\" assets=\"999999999\" groups=\"1;0,1,QQ,0,0,0\" zones=\"-1\"" })
+        seeds.push_back (asInput (0, stateOf (juce::String ("<FlayrChop><Multisampler ") + branch + "/></FlayrChop>"), false));
     seeds.push_back (asInput (0, full, false));
     seeds.push_back (asInput (1, full, true));
     seeds.push_back (asInput (2, full, false));
@@ -198,6 +232,7 @@ extern "C" int LLVMFuzzerTestOneInput (const uint8_t* data, size_t size)
         p->setStateInformation (blob.getData(), (int) blob.getSize());
     pumpUntilIdle (*p, 10.0);
     FUZZ_ASSERT (p->getBusy() == FlayrChopProcessor::Busy::None, "still busy 10 s after a restore");
+    FUZZ_ASSERT (! p->getMultisampler().isLoading(), "the multisampler is still loading 10 s after a restore");
 
     // Whatever was restored saves back into something this version accepts.
     juce::MemoryBlock saved;
@@ -210,6 +245,35 @@ extern "C" int LLVMFuzzerTestOneInput (const uint8_t* data, size_t size)
         FUZZ_ASSERT (std::isfinite (param->getValue()), "parameter %s is not finite", param->getName (32).toRawUTF8());
     FUZZ_ASSERT (p->selectedPad >= 0 && p->selectedPad < chop::kNumPads && p->bank >= 0 && p->bank < chop::kNumBanks,
                  "UI state out of range: pad %d bank %d", p->selectedPad, p->bank);
+    {
+        using namespace chop::ms;
+        const auto& m = p->getMultisampler().getModel();
+        FUZZ_ASSERT (m.assets.size() <= (size_t) kMaxAssets && m.zones.size() <= (size_t) kMaxZones, "multisampler limits");
+        for (const auto& z : m.zones)
+        {
+            auto clean = z;
+            sanitise (clean);
+            FUZZ_ASSERT (clean == z && z.id != 0 && z.id < m.nextZone, "zone %u isn't sanitised", z.id);
+            FUZZ_ASSERT (z.asset == 0 || find (m.assets, z.asset) != nullptr, "zone %u points at nothing", z.id);
+        }
+        if (const auto* s = p->getMultisampler().snapshots().latest())
+            for (const auto& z : s->zones)
+                FUZZ_ASSERT (z.audio == nullptr
+                                 || (z.start >= 0 && z.start <= z.end && z.end <= z.audio->decoded->pcm.frames() && z.loopStart <= z.loopEnd
+                                     && (z.loopStart == z.loopEnd || (z.loopStart >= z.start && z.loopEnd <= z.end))),
+                             "zone %u plays outside its audio", z.id);
+        // What was understood is saved and understood again, unchanged (paths may be left out of a
+        // project that would get too big, and a rejected state is kept as it came).
+        const auto xml = FlayrChopProcessor::parseState (saved.getData(), (int) saved.getSize());
+        const auto branch = xml != nullptr ? juce::ValueTree::fromXml (*xml).getChildWithName (kStateTag) : juce::ValueTree();
+        Model again;
+        auto engine = Engine::Chopper;
+        juce::StringArray notes;
+        if (p->getMultisampler().getRestoreNotes().isEmpty() && branch.isValid())
+            FUZZ_ASSERT (decodeState (branch, again, engine, notes) == StateResult::Ok && again.zones == m.zones && again.groups == m.groups
+                             && engine == p->getMultisampler().getEngine(),
+                         "the multisampler was saved differently");
+    }
     if (p->hasSample())
     {
         for (int i = 0; i < chop::kNumPads; ++i)

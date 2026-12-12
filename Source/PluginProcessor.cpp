@@ -1731,6 +1731,8 @@ void FlayrChopProcessor::timerCallback()
         });
     }
 
+    multisampler.update (rate > 0.0 ? rate : 48000.0);
+
     drainCueHits();
     followMidiHit();
 
@@ -2516,14 +2518,47 @@ void FlayrChopProcessor::refreshStateSnapshot()
 {
     auto sampleTree = buildSampleState();
     auto uiTree = buildUiState();
+    // Made again only after a change: a full instrument is over 100 KB of text.
+    const std::pair<uint64_t, int> wanted { multisampler.getRevision(), multisamplerQuota() };
+    auto multisamplerTree = wanted != multisamplerSaved ? multisampler.saveState (wanted.second) : juce::ValueTree();
     std::lock_guard<std::mutex> lock (stateMutex);
     snapshotSample = sampleTree;
     snapshotUi = uiTree;
+    if (multisamplerTree.isValid())
+    {
+        snapshotMultisampler = multisamplerTree;
+        multisamplerSaved = wanted;
+    }
+}
+
+// What parseState would still accept beside the chopper's part: that is well under 48 KB, except for
+// its two paths, which may be any length (and up to ten times longer once escaped).
+int FlayrChopProcessor::multisamplerQuota() const
+{
+    int paths = 0;
+    const auto add = [&paths] (const juce::String& path) {
+        for (auto p = path.getCharPointer(); ! p.isEmpty();)
+            if (const auto c = p.getAndAdvance(); c < 127 && c != '&' && c != '<' && c != '>' && c != '"' && c != '\'')
+                ++paths;
+            else
+                paths += 10;
+    };
+    if (pendingPadState != nullptr)
+    {
+        add (pendingPadState->getProperty ("path").toString());
+        add (pendingPadState->getProperty ("libraryPath").toString());
+    }
+    else
+    {
+        add ((sample != nullptr ? sampleOriginal : missingFile).getFullPathName());
+        add (sampleLibrary.getFullPathName());
+    }
+    return juce::jlimit (0, chop::ms::kStateQuota, kMaxStateBytes - 48 * 1024 - paths);
 }
 
 void FlayrChopProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    juce::ValueTree sampleTree, uiTree;
+    juce::ValueTree sampleTree, uiTree, multisamplerTree;
     if (onMessageThread())
         refreshStateSnapshot();
     {
@@ -2536,6 +2571,7 @@ void FlayrChopProcessor::getStateInformation (juce::MemoryBlock& destData)
         }
         sampleTree = snapshotSample.createCopy();
         uiTree = snapshotUi.createCopy();
+        multisamplerTree = snapshotMultisampler.createCopy();
     }
 
     juce::ValueTree root ("FlayrChop");
@@ -2543,6 +2579,7 @@ void FlayrChopProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.appendChild (apvts.copyState(), nullptr);
     root.appendChild (sampleTree, nullptr);
     root.appendChild (uiTree, nullptr);
+    root.appendChild (multisamplerTree, nullptr);
     if (auto xml = root.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -2822,6 +2859,10 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     if (! root.hasType ("FlayrChop"))
         return;
 
+    // Whatever this project holds, and whatever happens below, it starts on the chopper with an empty
+    // multisampler. That includes every project from before there was one.
+    multisampler.restoreState ({});
+
     const auto params = cleanParameterState (root.getChildWithName (apvts.state.getType()));
     if (params.isValid())
     {
@@ -2867,6 +2908,8 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
         pendingPadState = std::make_unique<juce::ValueTree> (s.createCopy());
         restoreSample (path, s.getProperty ("libraryPath").toString());
     }
+    // Last, and it never throws: damage here can't keep the chopper from opening.
+    multisampler.restoreState (root.getChildWithName (chop::ms::kStateTag));
     refreshStateSnapshot();
     sendChangeMessage(); // an open editor repaints with the restored appearance
 }

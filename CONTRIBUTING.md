@@ -21,6 +21,7 @@ Please include:
 | `Source/Analysis.h` | Tempo, beat grid, key, transients, auto-chop. Framework-free. |
 | `Source/stems/` | Stem separation (Demucs v4 via a modified demucs.cpp). |
 | `Source/SampleLoader.*` | Decoding, resampling, the stem cache, WAV export. |
+| `Source/msampler/` | The multisampler: model, sample loading and memory, snapshots, saved state. Separate from the pads. |
 | `Source/PluginProcessor.*`, `Source/PluginEditor.*` | The plug-in and its UI. |
 
 ## Making changes
