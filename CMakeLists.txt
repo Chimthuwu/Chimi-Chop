@@ -154,6 +154,7 @@ set(FLAYR_CHOP_SOURCES
     Source/ui/WorkspacePanel.cpp
     Source/ui/WaveformToolbar.cpp
     Source/ui/YouTubePanel.cpp
+    Source/ui/MultiPanel.cpp
     Source/YouTube.cpp
     Source/Archive.cpp)
 

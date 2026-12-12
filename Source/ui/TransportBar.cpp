@@ -11,7 +11,8 @@ namespace
 // GLOBAL knob, so it automates and saves identically.
 constexpr int edgePad = 14;
 constexpr int logoWidth = 92;
-constexpr int playWidth = 106;
+constexpr int playWidth = 88;
+constexpr int engineWidth = 84;
 }
 
 TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
@@ -24,7 +25,7 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
 
     addAndMakeVisible (loadBtn);
     loadBtn.onClick = [this] { if (onLoad) onLoad(); };
-    loadBtn.setTooltip ("Load a track (or drop one anywhere)");
+    loadBtn.setTooltip ("Load a track to chop, in place of this one");
 
     addAndMakeVisible (archiveBtn);
     archiveBtn.getProperties().set ("outline", true);
@@ -44,6 +45,15 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
     playBtn.setClickingTogglesState (false);
     playBtn.setTooltip ("Play or stop the chopped result (space)");
     playBtn.onClick = [this] { if (onPlayToggle) onPlayToggle(); };
+
+    for (auto* b : { &chopBtn, &multiBtn })
+    {
+        addAndMakeVisible (*b);
+        b->onClick = [this, b] { if (onEngine) onEngine (b == &multiBtn); };
+    }
+    chopBtn.setTooltip ("Chop one track across the pads");
+    multiBtn.setTooltip ("Multisampler: many samples across the keyboard");
+    chopBtn.setToggleState (true, juce::dontSendNotification);
 
     addAndMakeVisible (fileLabel);
     fileLabel.setFont (font (textBody + 2.0f, true));
@@ -98,8 +108,43 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
     gear.onClick = [this] { if (onAppearance) onAppearance(); };
 }
 
+void TransportBar::setMulti (bool on)
+{
+    multi = on;
+    chopBtn.setToggleState (! on, juce::dontSendNotification);
+    multiBtn.setToggleState (on, juce::dontSendNotification);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &playBtn, &archiveBtn, &exportBtn, &kitBtn, &volume, &volumeLabel, &timeLabel })
+        c->setVisible (! on);
+    loadBtn.setTooltip (on ? "Add samples (or drop files and folders on the map)" : "Load a track to chop, in place of this one");
+    if (on)
+    {
+        progressBar.setVisible (false);
+        cancelBtn.setVisible (false);
+        loadBtn.setEnabled (true);
+    }
+    refresh();
+    resized();
+}
+
 void TransportBar::refresh()
 {
+    if (multi)
+    {
+        auto& instrument = proc.getMultisampler();
+        const auto& m = instrument.getModel();
+        const auto name = m.zones.empty() ? juce::String ("Empty instrument") : juce::String ("Multisampler");
+        const auto meta = m.zones.empty() ? juce::String ("Drop samples, or press LOAD")
+                                          : juce::String (m.zones.size()) + (m.zones.size() == 1 ? " zone   " : " zones   ")
+                                                + juce::String (m.assets.size()) + (m.assets.size() == 1 ? " sample" : " samples");
+        fileLabel.setText (name, juce::dontSendNotification);
+        fileLabel.setColour (juce::Label::textColourId, m.zones.empty() ? textMid : text);
+        fileLabel.setTooltip ({});
+        metaLabel.setText (meta, juce::dontSendNotification);
+        statusLabel.setText (instrument.isLoading() ? juce::String ("Loading samples...") : proc.getStatus(), juce::dontSendNotification);
+        undoBtn.setEnabled (instrument.canUndo());
+        redoBtn.setEnabled (instrument.canRedo());
+        return;
+    }
     const bool loaded = proc.hasSample();
     const juce::String name = (loaded || proc.isFileMissing()) ? proc.getFileName() : juce::String ("No track loaded");
     if (fileLabel.getText() != name)
@@ -191,9 +236,10 @@ void TransportBar::resized()
     fileLabel.setBounds (details.removeFromTop (23));
     metaLabel.setBounds (details.removeFromTop (17));
     area.removeFromRight (14);
-    kitBtn.setBounds (area.removeFromRight (48).withSizeKeepingCentre (48, 28));
-    area.removeFromRight (6);
-    loadBtn.setBounds (area.removeFromRight (64).withSizeKeepingCentre (64, 28));
+    auto files = area.removeFromRight (64).withSizeKeepingCentre (64, multi ? 28 : 60);
+    loadBtn.setBounds (files.removeFromTop (28));
+    files.removeFromTop (4);
+    kitBtn.setBounds (files);
     area.removeFromRight (10);
     detailsDividerX = area.getRight();
     area.removeFromRight (11);
@@ -201,6 +247,16 @@ void TransportBar::resized()
     logo.setBounds (area.removeFromLeft (logoWidth).reduced (0, 2));
     logoDividerX = area.getX() + 3;
     area.removeFromLeft (16);
+    auto engines = area.removeFromLeft (engineWidth).withSizeKeepingCentre (engineWidth, 60);
+    chopBtn.setBounds (engines.removeFromTop (28));
+    engines.removeFromTop (4);
+    multiBtn.setBounds (engines);
+    area.removeFromLeft (10);
+    if (multi)
+    {
+        statusLabel.setBounds (area.reduced (4, 0).withSizeKeepingCentre (juce::jmax (0, area.getWidth() - 8), 24));
+        return;
+    }
     playBtn.setBounds (area.removeFromLeft (playWidth).withSizeKeepingCentre (playWidth, 42));
     area.removeFromLeft (6);
     archiveBtn.setBounds (area.removeFromLeft (playWidth).withSizeKeepingCentre (playWidth, 42)); // sits beside PLAY, same size

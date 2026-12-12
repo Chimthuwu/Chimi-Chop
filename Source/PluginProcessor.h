@@ -181,6 +181,10 @@ public:
     double getHostBpm() const { return hostBpm.load(); }
 
     void triggerFromUI (int note, bool on); // computer-keyboard performance keys
+    // The multisampler editor's own notes; velocity 0 releases. Dropped while the chopper is selected.
+    void triggerMultiFromUI (int note, int velocity);
+    // Keys held on the multisampler, from anywhere: for display.
+    std::array<std::atomic<bool>, 128> multiKeysDown {};
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
 
     // Current audio for exports and drag-out (message thread).
@@ -353,6 +357,8 @@ private:
     // UI note queue into the audio thread.
     juce::AbstractFifo uiFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiNotes {};
+    juce::AbstractFifo uiMultiFifo { 256 };
+    std::array<std::pair<int, int>, 256> uiMultiNotes {};
     juce::AbstractFifo uiPadFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiPadHits {};
 

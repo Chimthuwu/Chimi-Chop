@@ -49,6 +49,14 @@ public:
     void setName (const std::string&);
     void clear(); // back to a new, empty instrument
     const std::vector<ZoneIssue>& getIssues() const { return issues; }
+    void removeUnusedAssets();
+
+    // Undo, for this session only. Call checkpoint() before an edit (or a gesture's first one).
+    void checkpoint();
+    bool undo() { return step (undoStack, redoStack); }
+    bool redo() { return step (redoStack, undoStack); }
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool canRedo() const { return ! redoStack.empty(); }
 
     //==============================================================================
     // Call about 30 times a second: takes in loaded files, publishes edits (one snapshot a call at
@@ -69,8 +77,11 @@ private:
     void changed (bool playback = true);
     void startLoad (const Asset&, bool fromProject);
     void cleanReferences (Zone&) const;
+    bool step (std::vector<Model>& from, std::vector<Model>& to);
+    void setModel (Model);
 
     Model model;
+    std::vector<Model> undoStack, redoStack; // newest last
     std::atomic<Engine> engine { Engine::Chopper };
     uint32_t instrumentNumber = 1; // see Snapshot::instrument
     std::map<Id, AssetStatus> status;

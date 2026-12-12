@@ -197,12 +197,12 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     setLookAndFeel (&lnf);
 
     addAndMakeVisible (transport);
-    transport.onLoad = [this] { choosFile(); };
+    transport.onLoad = [this] { if (multiOpen) multi.chooseFiles(); else choosFile(); };
     transport.onExport = [this] { showExportMenu(); };
     transport.onKit = [this] { showKitMenu(); };
     transport.onPlayToggle = [this] { togglePlay(); };
-    transport.onUndo = [this] { proc.undo(); refreshAll(); };
-    transport.onRedo = [this] { proc.redo(); refreshAll(); };
+    transport.onUndo = [this] { if (multiOpen) multi.undo(); else proc.undo(); refreshAll(); };
+    transport.onRedo = [this] { if (multiOpen) multi.redo(); else proc.redo(); refreshAll(); };
     transport.onCancel = [this] { proc.cancelWork(); };
 
     addAndMakeVisible (analysis);
@@ -271,6 +271,15 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     };
     transport.onYouTube = [this] { setYouTubeOpen (! youtubeOpen); }; // the button toggles the view
 
+    addChildComponent (multi);
+    transport.onEngine = [this] (bool useMulti) {
+        proc.getMultisampler().setEngine (useMulti ? ms::Engine::Multisampler : ms::Engine::Chopper);
+        syncEngine();
+        if (multiOpen)
+            multi.startFromChops(); // the chopped track is its first sample
+        refreshAll();
+    };
+
     addChildComponent (appearance);
     appearance.onChanged = [this] { applyTheme(); };
     appearance.onDismissed = [this] { appearanceOpen = false; };
@@ -295,6 +304,7 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     }
     refreshAll();
     wave.resetView();
+    syncEngine();
     startTimerHz (30);
 }
 
@@ -405,7 +415,7 @@ void FlayrChopEditor::refreshAll()
         wave.setStemView (false);
     waveTools.setViewButtons (canShowStems, wave.isStemView());
     waveTools.setSnap (proc.snapUI);
-    overview.setVisible (proc.hasSample()); // no hollow navigation strip before a track exists
+    overview.setVisible (proc.hasSample() && ! multiOpen); // no hollow navigation strip before a track exists
     workspace.refresh();
     resized();
 
@@ -462,8 +472,31 @@ void FlayrChopEditor::setYouTubeOpen (bool shouldBeOpen)
     grabKeyboardFocus();
 }
 
+void FlayrChopEditor::syncEngine()
+{
+    const bool wanted = proc.getMultisampler().getEngine() == ms::Engine::Multisampler;
+    if (wanted == multiOpen)
+        return;
+    if (wanted)
+    {
+        setYouTubeOpen (false);
+        for (auto& note : heldNotes)
+            if (const int n = std::exchange (note, -1); n >= 0)
+                proc.triggerFromUI (n, false);
+        heldKeys.reset();
+        proc.stop(); // the chopper's transport has no button in this view
+    }
+    multiOpen = wanted;
+    multi.setActive (multiOpen);
+    transport.setMulti (multiOpen);
+    refreshAll();
+}
+
 void FlayrChopEditor::timerCallback()
 {
+    syncEngine(); // a project can change it too
+    if (multiOpen)
+        multi.tick();
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
         reverseKeyHeld = false;
@@ -538,7 +571,7 @@ void FlayrChopEditor::paint (juce::Graphics& g)
 
 void FlayrChopEditor::paintOverChildren (juce::Graphics& g)
 {
-    if (! fileHover)
+    if (! fileHover || multiOpen) // the map shows its own drop target
         return;
     g.setColour (proc.theme.accent().withAlpha (0.10f));
     g.fillRect (getLocalBounds());
@@ -546,7 +579,8 @@ void FlayrChopEditor::paintOverChildren (juce::Graphics& g)
     g.drawRect (getLocalBounds(), 2);
     g.setFont (ui::font (21.0f, true));
     g.setColour (ui::text);
-    g.drawText ("Drop to load", getLocalBounds(), juce::Justification::centred);
+    const int target = hoverPad >= 0 ? hoverPad : proc.selectedPad;
+    g.drawText (proc.hasSample() ? "Drop to add to pad " + ui::padLabel (target) + " (round robin)" : juce::String ("Drop to load"), getLocalBounds(), juce::Justification::centred);
 }
 
 void FlayrChopEditor::resized()
@@ -568,6 +602,12 @@ void FlayrChopEditor::resized()
     // Header: identity and source on the left, transport in the middle, actions on the right.
     transport.setBounds (r.removeFromTop (ui::TransportBar::barHeight));
     r.removeFromTop (compact ? 8 : 10);
+
+    multi.setVisible (multiOpen);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &analysis, &workspace })
+        c->setVisible (! multiOpen);
+    if (multiOpen)
+        multi.setBounds (r);
 
     // Musical context, in its own readable band.
     analysis.setBounds (r.removeFromTop (compact ? 62 : 70));
@@ -603,9 +643,9 @@ void FlayrChopEditor::resized()
     overview.setBounds (overviewArea);
     workspace.setBounds (lower);
 
-    wave.setVisible (! youtubeOpen);
-    waveTools.setVisible (! youtubeOpen);
-    overview.setVisible (! youtubeOpen && proc.hasSample());
+    wave.setVisible (! youtubeOpen && ! multiOpen);
+    waveTools.setVisible (! youtubeOpen && ! multiOpen);
+    overview.setVisible (! youtubeOpen && ! multiOpen && proc.hasSample());
     youtubePanel.setVisible (youtubeOpen);
     youtubePanel.setBounds (youtubeOpen ? sourceArea : juce::Rectangle<int>());
 
@@ -720,13 +760,15 @@ bool FlayrChopEditor::keyPressed (const juce::KeyPress& k)
 {
     if (focusIsEditingText())
         return false;
-    if (handleReverseKey (k))
-        return true;
     if (k == juce::KeyPress::escapeKey && appearanceOpen)
     {
         setAppearanceOpen (false);
         return true;
     }
+    if (multiOpen) // none of the pads' keys may reach them from here
+        return multi.handleKey (k);
+    if (handleReverseKey (k))
+        return true;
     if (k == juce::KeyPress::escapeKey && youtubeOpen)
     {
         setYouTubeOpen (false);
@@ -837,6 +879,8 @@ void FlayrChopEditor::releasePadKeys()
 
 bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 {
+    if (multiOpen)
+        return multi.handleKeyState (isKeyDown, focusIsEditingText());
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
         reverseKeyHeld = false;
@@ -872,12 +916,25 @@ bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 //==============================================================================
 bool FlayrChopEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return firstAudioFile (files, false) != juce::File();
+    return multiOpen || proc.hasSample() ? ui::MultiPanel::canImport (files) : firstAudioFile (files, false) != juce::File();
 }
 
-void FlayrChopEditor::filesDropped (const juce::StringArray& files, int, int)
+void FlayrChopEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
     fileHover = false;
+    if (multiOpen)
+    {
+        multi.dropFiles (files, multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        refreshAll();
+        return;
+    }
+    hoverPad = -1;
+    highlightDropTarget (-1);
+    if (proc.hasSample()) // one more sample: the chops and this one become a multisampler
+    {
+        addToMulti (files, padAtScreen (localPointToGlobal (juce::Point<int> (x, y))));
+        return;
+    }
     loadDropped (firstAudioFile (files, false));
     repaint();
 }
@@ -885,6 +942,18 @@ void FlayrChopEditor::filesDropped (const juce::StringArray& files, int, int)
 bool FlayrChopEditor::isInterestedInTextDrag (const juce::String& text)
 {
     return firstAudioFile (juce::StringArray::fromLines (text), true) != juce::File();
+}
+
+void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
+{
+    if (multiOpen)
+        multi.setDropHover (multi.getLocalPoint (this, juce::Point<int> (x, y)));
+    else if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad != hoverPad)
+    {
+        hoverPad = pad;
+        highlightDropTarget (pad);
+        repaint();
+    }
 }
 
 void FlayrChopEditor::textDropped (const juce::String& text, int, int)
@@ -898,8 +967,26 @@ void FlayrChopEditor::loadDropped (const juce::File& f)
 {
     if (! f.existsAsFile())
         return;
+    if (multiOpen)
+    {
+        multi.dropFiles ({ f.getFullPathName() }, { -1, -1 });
+        return;
+    }
+    if (proc.hasSample())
+    {
+        addToMulti ({ f.getFullPathName() }, -1);
+        return;
+    }
     wave.viewLen = 0.0;
     proc.loadFile (f);
+}
+
+void FlayrChopEditor::addToMulti (const juce::StringArray& paths, int pad)
+{
+    proc.getMultisampler().setEngine (ms::Engine::Multisampler);
+    syncEngine();
+    multi.addToPad (paths, pad, true);
+    refreshAll();
 }
 
 void FlayrChopEditor::choosFile()

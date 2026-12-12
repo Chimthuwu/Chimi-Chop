@@ -603,6 +603,20 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                                : juce::MidiMessage::noteOff (1, uiNotes[(size_t) (scope.startIndex2 + i)].first),
                            0);
     }
+    {
+        // On a channel the host's notes rarely use, so the two don't release each other.
+        const auto scope = uiMultiFifo.read (uiMultiFifo.getNumReady());
+        auto add = [&] (int index) {
+            const auto [note, velocity] = uiMultiNotes[(size_t) index];
+            if (playingEngine == chop::ms::Engine::Multisampler)
+                multiMidi.addEvent (velocity > 0 ? juce::MidiMessage::noteOn (16, note, (juce::uint8) velocity)
+                                                 : juce::MidiMessage::noteOff (16, note), 0);
+        };
+        for (int i = 0; i < scope.blockSize1; ++i)
+            add (scope.startIndex1 + i);
+        for (int i = 0; i < scope.blockSize2; ++i)
+            add (scope.startIndex2 + i);
+    }
 
     const int numOut = buffer.getNumChannels();
     const auto* mainBus = getBus (false, 0);
@@ -843,6 +857,8 @@ void FlayrChopProcessor::routeMidi (juce::MidiBuffer& midi)
         // Later note-offs go to the new engine, so the old one lets go of its notes now. Pads
         // auditioned in the editor have channels past 16 and aren't the host's.
         playingEngine = engine;
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
         if (engine == Engine::Chopper)
             multiPlayer.allNotesOff();
         else
@@ -921,16 +937,29 @@ void FlayrChopProcessor::renderMultisampler (const juce::MidiBuffer& events, flo
         renderUntil (juce::jlimit (0, numSamples, meta.samplePosition));
         if (pedal)
             multiPlayer.setPedal (channel, b >= 64);
-        else if (kind == 0x90)
-            multiPlayer.noteOn (channel, a, b);
-        else if (kind == 0x80)
-            multiPlayer.noteOff (channel, a);
+        else if (kind == 0x90 || kind == 0x80)
+        {
+            if (kind == 0x90)
+                multiPlayer.noteOn (channel, a, b);
+            else
+                multiPlayer.noteOff (channel, a);
+            if (a < 128)
+                multiKeysDown[(size_t) a].store (kind == 0x90 && b > 0, std::memory_order_relaxed);
+        }
         else if (kind == 0xb0 && a == 120)
+        {
             multiPlayer.allSoundOff (channel);
+            for (auto& key : multiKeysDown)
+                key.store (false, std::memory_order_relaxed);
+        }
         else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal is one
             multiPlayer.setPedal (channel, false);
         else if (kind == 0xb0 && a == 123)
+        {
             multiPlayer.allNotesOff (channel);
+            for (auto& key : multiKeysDown)
+                key.store (false, std::memory_order_relaxed);
+        }
     }
     renderUntil (numSamples);
     multiPlayer.end (multisampler.snapshots());
@@ -944,6 +973,15 @@ void FlayrChopProcessor::triggerFromUI (int note, bool on)
         uiNotes[(size_t) scope.startIndex1] = { note, on };
     else if (scope.blockSize2 > 0)
         uiNotes[(size_t) scope.startIndex2] = { note, on };
+}
+
+void FlayrChopProcessor::triggerMultiFromUI (int note, int velocity)
+{
+    if (! juce::isPositiveAndBelow (note, 128))
+        return;
+    const auto scope = uiMultiFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 > 0)
+        uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { note, juce::jlimit (0, 127, velocity) };
 }
 
 void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)

@@ -70,6 +70,127 @@ int main (int argc, char** argv)
         std::printf ("wrote %s (%dx%d)\n", f.getFullPathName().toRawUTF8(), img.getWidth(), img.getHeight());
     };
 
+    // A folder goes into the multisampler: its editor empty and loaded, and whether its keys sound.
+    if (track.isDirectory())
+    {
+        auto& instrument = proc.getMultisampler();
+        instrument.setEngine (chop::ms::Engine::Multisampler);
+        writeShot ("-multi-empty");
+        auto& panel = e->getMultiPanel();
+        panel.dropFiles ({ track.getFullPathName() }, { -1, -1 });
+        waitFor ([&] { return ! instrument.isLoading(); }, 120);
+        writeShot ("-multi-loaded");
+        int fails = 0, sounding = 0;
+        const auto zones = instrument.getModel().zones;
+        juce::AudioBuffer<float> block (2, 512);
+        juce::MidiBuffer none;
+        for (const auto& z : zones)
+        {
+            proc.triggerMultiFromUI (z.key.lo, (z.velocity.lo + z.velocity.hi) / 2);
+            float peak = 0.0f;
+            for (int b = 0; b < 40; ++b)
+            {
+                block.clear();
+                proc.processBlock (block, none);
+                peak = juce::jmax (peak, block.getMagnitude (0, 512));
+            }
+            proc.triggerMultiFromUI (z.key.lo, 0);
+            for (int b = 0; b < 40; ++b)
+                proc.processBlock (block, none);
+            sounding += peak > 0.001f ? 1 : 0;
+            std::printf ("zone %u keys %d-%d root %d vel %d-%d: peak %.3f\n", z.id, z.key.lo, z.key.hi, z.root, z.velocity.lo, z.velocity.hi, peak);
+        }
+        fails += zones.empty() || sounding != (int) zones.size();
+        panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+        panel.handleKey (juce::KeyPress (juce::KeyPress::deleteKey));
+        fails += ! instrument.getModel().zones.empty();
+        panel.undo();
+        waitFor ([&] { return ! instrument.isLoading(); }, 120);
+        fails += ! (instrument.getModel().zones == zones);
+        // One at a time: each on its own key, then more onto one of them.
+        panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+        panel.handleKey (juce::KeyPress (juce::KeyPress::deleteKey));
+        auto files = track.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files.sort();
+        auto settle = [&] { waitFor ([&] { return ! instrument.isLoading(); }, 60); waitFor ([] { return false; }, 0.15); };
+        auto hit = [&] (int note, int velocity) {
+            float peak = 0.0f;
+            proc.triggerMultiFromUI (note, velocity);
+            for (int b = 0; b < 40; ++b)
+            {
+                block.clear();
+                proc.processBlock (block, none);
+                peak = juce::jmax (peak, block.getMagnitude (0, 512));
+            }
+            proc.triggerMultiFromUI (note, 0);
+            for (int b = 0; b < 40; ++b)
+                proc.processBlock (block, none);
+            return peak;
+        };
+        auto check = [&] (bool ok, const char* what) { fails += ! ok; std::printf ("%s: %s\n", ok ? "ok" : "FAIL", what); };
+        for (int i = 0; i < 3 && i < files.size(); ++i)
+            panel.dropFiles ({ files[i].getFullPathName() }, { 500 + i * 60, 200 });
+        settle();
+        const auto apart = instrument.getModel().zones;
+        check (apart.size() == 3 && apart[0].key.lo == apart[0].key.hi && apart[0].key.lo < apart[1].key.lo && apart[1].key.lo < apart[2].key.lo,
+               "three drops, three keys");
+        const int note = apart[0].key.lo; // a loud file; the next is a soft one
+        using Join = ui::MultiPanel::Join;
+        panel.joinZone ({ files[1].getFullPathName() }, apart[0].id, Join::RoundRobin);
+        panel.dropFiles ({ files[3].getFullPathName() }, { 500, 200 }); // joins in without asking
+        settle();
+        std::array<float, 6> turns {};
+        for (auto& t : turns)
+            t = hit (note, 100);
+        std::printf ("round robin: %.2f %.2f %.2f | %.2f %.2f %.2f\n", turns[0], turns[1], turns[2], turns[3], turns[4], turns[5]);
+        check (turns[0] > 0.6f && turns[1] < 0.4f && turns[1] > 0.1f && std::abs (turns[0] - turns[3]) < 0.02f && std::abs (turns[1] - turns[4]) < 0.02f
+                   && std::abs (turns[2] - turns[5]) < 0.02f, "three files take turns on one key");
+        panel.joinZone ({ files[1].getFullPathName() }, apart[2].id, Join::Velocity);
+        settle();
+        const int split = apart[2].key.lo;
+        check (hit (split, 30) > 0.6f && hit (split, 120) < 0.4f && hit (split, 120) > 0.1f, "harder hits play the second file");
+        writeShot ("-multi-onebyone");
+        panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+        panel.handleKey (juce::KeyPress (juce::KeyPress::deleteKey));
+        panel.dropFiles ({ files[0].getFullPathName() }, { -1, -1 });
+        const auto whole = instrument.getModel().zones;
+        panel.joinZone ({ files[1].getFullPathName() }, whole[0].id, Join::OwnKey, 64);
+        settle();
+        check (instrument.getModel().zones.size() == 3 && hit (63, 100) > 0.6f && hit (64, 100) < 0.4f && hit (65, 100) > 0.6f,
+               "a key of its own inside a zone over the whole keyboard");
+        ed->setSize (ed->getConstrainer()->getMinimumWidth(), ed->getConstrainer()->getMinimumHeight());
+        writeShot ("-multi-min");
+        instrument.setEngine (chop::ms::Engine::Chopper);
+        writeShot ("-chopper-min");
+
+        // From the chopper: a second sample dropped there takes turns with the pad's slice.
+        panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+        panel.handleKey (juce::KeyPress (juce::KeyPress::deleteKey));
+        proc.loadFile (files[0]);
+        waitFor ([&] { return proc.hasSample() && proc.getBusy() == FlayrChopProcessor::Busy::None; }, 60);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto pad = proc.getPad (i);
+            pad.cue = 0.1 * i;
+            pad.end = 0.1 * (i + 1);
+            proc.setPad (i, pad);
+        }
+        proc.select (1, false);
+        waitFor ([] { return false; }, 0.3);
+        e->filesDropped ({ files[1].getFullPathName() }, 600, 300);
+        settle();
+        const int padNote = proc.getPadNote (1);
+        check (instrument.getEngine() == chop::ms::Engine::Multisampler && instrument.getModel().zones.size() >= 5, "a drop on the chopper starts the multisampler");
+        const float a = hit (padNote, 100), b = hit (padNote, 100), c = hit (padNote, 100);
+        std::printf ("pad A2: %.2f %.2f %.2f, pad A1: %.2f\n", a, b, c, hit (proc.getPadNote (0), 100));
+        check (a > 0.6f && b < 0.4f && b > 0.1f && c > 0.6f, "the slice and the new sample take turns on the pad");
+        check (hit (proc.getPadNote (0), 100) > 0.6f, "the other pads keep their slices");
+        ed->setSize (1240, 865);
+        writeShot ("-multi-fromchops");
+        std::printf ("multisampler: %d zones, %d sound, %s\n", (int) zones.size(), sounding, fails == 0 ? "OK" : "FAILED");
+        return fails == 0 ? 0 : 4;
+    }
+
     if (captureSizes)
     {
         if (e != nullptr)

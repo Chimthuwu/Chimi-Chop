@@ -6,6 +6,7 @@
 #include "ui/AnalysisBar.h"
 #include "ui/AppearancePanel.h"
 #include "ui/GlobalPanel.h"
+#include "ui/MultiPanel.h"
 #include "ui/PadGrid.h"
 #include "ui/PadInspector.h"
 #include "ui/StemMixer.h"
@@ -35,7 +36,8 @@ public:
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void fileDragEnter (const juce::StringArray&, int, int) override { fileHover = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override { fileHover = false; repaint(); }
+    void fileDragMove (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override { fileHover = false; hoverPad = -1; highlightDropTarget (-1); multi.setDropHover ({ -1, -1 }); repaint(); }
     void filesDropped (const juce::StringArray&, int, int) override;
     // Some hosts and browsers hand over paths or file:// URLs as text instead of files.
     bool isInterestedInTextDrag (const juce::String&) override;
@@ -59,8 +61,10 @@ public:
     void setWorkspaceTab (int tab) { workspace.setTab ((ui::WorkspacePanel::Tab) juce::jlimit (0, 3, tab)); refreshAll(); }
     // The YouTube panel stands in for the waveform; the snapshot tool uses this too.
     void setYouTubeOpen (bool shouldBeOpen);
+    ui::MultiPanel& getMultiPanel() { return multi; }
 
 private:
+    void syncEngine(); // shows the selected engine's view
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshAll(); }
 
@@ -102,6 +106,8 @@ private:
     ui::PadBanks pads { proc };
     ui::WaveformToolbar waveTools { proc };
     ui::YouTubePanel youtubePanel { proc };
+    ui::MultiPanel multi { proc };
+    bool multiOpen = false; // follows the selected engine
     bool youtubeOpen = false;
     // Declared after the three sections it hosts, so they outlive it.
     ui::WorkspacePanel workspace { proc, pads, inspector, eqEditor, patternPanel, global, stems };
@@ -115,6 +121,8 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     bool fileHover = false;
+    int hoverPad = -1; // under a dragged file
+    void addToMulti (const juce::StringArray& paths, int pad);
     int lastMinimumHeight = 0;
     bool appearanceOpen = false;
     int lastThemeVersion = -1;
