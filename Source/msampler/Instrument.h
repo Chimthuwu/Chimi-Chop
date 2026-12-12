@@ -18,7 +18,7 @@ public:
     uint64_t getRevision() const { return revision; }
 
     // Which engine plays the host's notes. Saved with the project; not a host parameter.
-    Engine getEngine() const { return engine; }
+    Engine getEngine() const { return engine; } // any thread
     void setEngine (Engine);
 
     //==============================================================================
@@ -53,7 +53,8 @@ public:
     //==============================================================================
     // Call about 30 times a second: takes in loaded files, publishes edits (one snapshot a call at
     // most) and frees what nothing uses any more. True if something changed.
-    bool update (double hostRate);
+    // The instrument's pitch control only decides which lower-rate copies are worth having.
+    bool update (double hostRate, double pitch = 0.0);
 
     juce::ValueTree saveState (int quota = kStateQuota) const;
     // Replaces everything. The chopper is selected unless the state is valid and says otherwise.
@@ -70,14 +71,15 @@ private:
     void cleanReferences (Zone&) const;
 
     Model model;
-    Engine engine = Engine::Chopper;
+    std::atomic<Engine> engine { Engine::Chopper };
+    uint32_t instrumentNumber = 1; // see Snapshot::instrument
     std::map<Id, AssetStatus> status;
     std::vector<ZoneIssue> issues;
     juce::StringArray restoreNotes;
     juce::ValueTree preserved; // a state this version couldn't use (see restoreState)
     uint64_t revision = 1;
     bool publishNeeded = true;
-    double lastHostRate = 0.0;
+    double lastHostRate = 0.0, lastPitch = 0.0;
 
     Registry registry;
     SnapshotChannel channel; // after the registry: the snapshots go first

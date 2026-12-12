@@ -285,6 +285,17 @@ if(FLAYR_CHOP_BUILD_TESTS)
     flayr_chop_use_browser(msampler_test)
     add_test(NAME msampler_test COMMAND msampler_test)
 
+    # Its audio engine, without the plug-in, so that the sanitizers can build it too.
+    juce_add_console_app(msampler_engine_test PRODUCT_NAME "msampler_engine_test")
+    target_sources(msampler_engine_test PRIVATE tests/msampler_engine_test.cpp Source/SampleLoader.cpp Source/Renderer.cpp
+        Source/msampler/Assets.cpp Source/msampler/Instrument.cpp Source/msampler/State.cpp)
+    target_include_directories(msampler_engine_test PRIVATE Source)
+    target_compile_definitions(msampler_engine_test PRIVATE
+        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(msampler_engine_test PRIVATE juce::juce_audio_formats juce::juce_cryptography juce::juce_data_structures
+        juce::juce_events juce::juce_recommended_config_flags signalsmith-stretch ${FLAYR_CHOP_STEMS_TARGET})
+    add_test(NAME msampler_engine_test COMMAND msampler_engine_test)
+
     # The release script's checks of CI-built release files and of the draft after upload, against a
     # fake gh (pass and fail-closed cases).
     find_program(FLAYR_CHOP_BASH bash)

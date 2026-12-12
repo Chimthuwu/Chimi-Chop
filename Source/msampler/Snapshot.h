@@ -31,6 +31,7 @@ struct PlayZone
 struct Snapshot
 {
     uint64_t gen = 0;            // set by Published
+    uint32_t instrument = 0;     // changes when another instrument replaces this one: IDs start again
     std::vector<PlayZone> zones; // in order of zone ID, which is also the round-robin order
     // The zones each key could start: loaded, audible, and with a consistent round-robin group.
     std::array<std::bitset<(size_t) kMaxZones>, 128> zonesOfKey;
@@ -152,11 +153,11 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
 }
 
 // The lower-rate copies a zone needs so that no key reads its audio faster than two frames a sample.
-inline int levelsNeeded (const Zone& z, double fileRate, double hostRate)
+inline int levelsNeeded (const Zone& z, double fileRate, double hostRate, double pitch = 0.0)
 {
     if (! (fileRate > 0.0) || ! (hostRate > 0.0))
         return 0;
-    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.cents / 100.0;
+    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.cents / 100.0 + pitch;
     const double octaves = std::log2 (fileRate / hostRate) + semis / 12.0;
     return std::clamp ((int) std::ceil (octaves - 1.0 - 1.0e-6), 0, PreparedAsset::kMaxLevels);
 }

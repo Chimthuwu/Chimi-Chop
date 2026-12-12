@@ -8,6 +8,7 @@
 #include "Renderer.h"
 #include "SampleLoader.h"
 #include "msampler/Instrument.h"
+#include "msampler/Player.h"
 #include "ui/Theme.h"
 
 class FlayrChopProcessor : public juce::AudioProcessor,
@@ -19,7 +20,7 @@ public:
     ~FlayrChopProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override { multiPlayer.reset(); }
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -337,7 +338,17 @@ private:
     int snapshotTicks = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
 
+    // The multisampler beside the pads. The host's notes go to one of the two engines; both always
+    // render, so what was playing rings out after a change.
     chop::ms::Instrument multisampler;
+    chop::ms::Player multiPlayer; // after the instrument: its voices go first
+    chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
+    juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
+    std::array<std::array<float, 256>, 2> multiScratch {};
+    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
+    chop::ms::Controls readMultiControls() const;
+    void routeMidi (juce::MidiBuffer&);
+    void renderMultisampler (const juce::MidiBuffer&, float* left, float* right, int numSamples);
 
     // UI note queue into the audio thread.
     juce::AbstractFifo uiFifo { 256 };

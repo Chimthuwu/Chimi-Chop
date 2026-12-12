@@ -230,12 +230,14 @@ void Instrument::clear()
     registry.forgetAll();
     model = {};
     status.clear();
+    ++instrumentNumber;
     changed();
 }
 
 //==============================================================================
-bool Instrument::update (double hostRate)
+bool Instrument::update (double hostRate, double pitch)
 {
+    pitch = std::isfinite (pitch) ? std::ceil (std::max (0.0, pitch)) : 0.0;
     std::vector<Registry::Result> results;
     bool any = registry.update (results);
     publishNeeded = publishNeeded || any;
@@ -259,19 +261,22 @@ bool Instrument::update (double hostRate)
         }
     }
 
-    if (publishNeeded || hostRate != lastHostRate)
+    if (publishNeeded || hostRate != lastHostRate || pitch != lastPitch)
     {
         std::map<Id, int> levels;
         for (const auto& z : model.zones)
             if (const auto* a = find (model.assets, z.asset))
-                levels[a->id] = std::max (levels[a->id], levelsNeeded (z, a->rate, hostRate));
+                levels[a->id] = std::max (levels[a->id], levelsNeeded (z, a->rate, hostRate, pitch));
         for (const auto& a : model.assets)
             registry.setLevelsNeeded (a.id, levels[a.id]);
         lastHostRate = hostRate;
+        lastPitch = pitch;
     }
     if (publishNeeded)
     {
-        channel.publish (buildSnapshot (model, [this] (Id id) { return registry.get (id); }, issues));
+        auto s = buildSnapshot (model, [this] (Id id) { return registry.get (id); }, issues);
+        s->instrument = instrumentNumber;
+        channel.publish (std::move (s));
         publishNeeded = false;
         any = true;
     }
