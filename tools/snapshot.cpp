@@ -871,6 +871,73 @@ int main (int argc, char** argv)
                 flags += now[i].play > now[i].start ? 1 : 0;
             }
             check (changed == 1 && flags == 1, "dragging the flag moves the play start, and nothing else");
+
+            // The loop, by mouse: its crossfade dot, all of it with Alt, and one end. The sample fills the view.
+            {
+                auto loop = own;
+                loop.play = -1;
+                const double rate = chop::ms::find (instrument.getModel().assets, own.asset)->rate, length = 2.0;
+                loop.loop = true;
+                loop.loopStart = (int64_t) (0.5 * rate);
+                loop.loopEnd = (int64_t) (1.0 * rate);
+                instrument.setZone (loop);
+                panel.select (own.id, false);
+                writeShot ("-multi-play");
+                const float w = (float) waveView->getWidth(), middle = (float) (waveView->getHeight() - 18) * 0.5f;
+                auto xAt = [&] (double sec) { return (float) (sec / length) * w; };
+                auto drag = [&] (juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys mods) {
+                    auto at = [&] (juce::Point<float> where) {
+                        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), where, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, waveView, waveView, {}, from, {}, 1, where != from);
+                    };
+                    waveView->mouseDown (at (from));
+                    waveView->mouseDrag (at ((from + to) * 0.5f));
+                    waveView->mouseDrag (at (to));
+                    waveView->mouseUp (at (to));
+                    return *chop::ms::find (instrument.getModel().zones, own.id);
+                };
+                const juce::ModifierKeys left (juce::ModifierKeys::leftButtonModifier), alt (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+                const auto faded = drag ({ xAt (1.0), middle + 8.0f }, { xAt (0.75), middle + 8.0f }, left);
+                check (std::abs (faded.loopFade - 0.5f) < 0.02f && faded.loopStart == loop.loopStart && faded.loopEnd == loop.loopEnd, "dragging the dot sets the loop's crossfade");
+                const auto back = drag ({ xAt (0.75), middle + 8.0f }, { xAt (1.2), middle + 8.0f }, left);
+                check (back.loopFade == 0.0f, "and takes it away again");
+                const auto moved = drag ({ xAt (0.7), middle * 1.5f }, { xAt (1.1), middle * 1.5f }, alt);
+                check (moved.loopEnd - moved.loopStart == loop.loopEnd - loop.loopStart && std::abs ((double) moved.loopStart / rate - 0.9) < 0.01 && moved.start == loop.start, "Alt-drag moves the whole loop");
+                const auto stopped = drag ({ xAt (1.1), middle * 1.5f }, { w - 1.0f, middle * 1.5f }, alt);
+                check (stopped.loopEnd == -1 && std::abs ((double) stopped.loopStart / rate - 1.5) < 0.01, "and stops at the sample's end");
+                const auto end = drag ({ xAt (1.5), middle * 2.0f - 3.0f }, { xAt (0.25), middle * 2.0f - 3.0f }, left);
+                check (std::abs ((double) end.loopStart / rate - 0.25) < 0.01 && end.loopEnd == -1, "dragging a loop bracket moves that end");
+                for (int steps = 5; --steps >= 0;)
+                    panel.undo();
+                check (*chop::ms::find (instrument.getModel().zones, own.id) == loop, "every drag undoes in one step");
+                for (const auto& z : now)
+                    instrument.setZone (z);
+                panel.refresh();
+
+                // The buttons, as clicked.
+                auto button = [&] (const char* name) -> juce::TextButton* {
+                    for (auto* child : panel.getChildren())
+                        if (auto* b = dynamic_cast<juce::TextButton*> (child); b != nullptr && b->getButtonText() == name)
+                            return b;
+                    return nullptr;
+                };
+                auto shown = [&] { return *chop::ms::find (instrument.getModel().zones, own.id); };
+                auto* loopButton = button ("LOOP");
+                auto* shotButton = button ("ONE SHOT");
+                loopButton->onClick();
+                bool right = shown().loop && ! shown().pingPong;
+                loopButton->onClick();
+                right = right && shown().loop && shown().pingPong && loopButton->getButtonText() == "PING-PONG";
+                shotButton->onClick();
+                right = right && ! shown().loop && shown().oneShot;
+                loopButton->onClick();
+                right = right && shown().loop && ! shown().oneShot;
+                loopButton->onClick();
+                loopButton->onClick();
+                check (right && ! shown().loop && ! shown().pingPong && ! shown().oneShot, "LOOP goes loop, ping-pong, off, and ONE SHOT takes its place");
+                for (const auto& z : now)
+                    instrument.setZone (z);
+                panel.refresh();
+            }
             waitFor ([] { return false; }, 0.2);
             panel.refresh();
             proc.triggerMultiFromUI (own.key.lo, 100);
