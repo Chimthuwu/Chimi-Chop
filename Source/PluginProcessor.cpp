@@ -1134,17 +1134,351 @@ void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)
 
 void FlayrChopProcessor::publishPads()
 {
+    // An empty pad belongs to no track; a new slice to the track on screen.
+    for (auto& p : pads)
+        p.track = ! p.hasCue() ? -1 : p.track < 0 ? activeTrack : p.track;
     auto t = std::make_unique<PadTable>();
     t->pads = pads;
+    t->activeTrack = activeTrack;
+    t->activeSource = source != nullptr ? source->id : 0;
+    t->renderKey = publishedKeys = renderKeys();
+    publishedSource = t->activeSource;
     t->note = padNote;
     t->hasNoteMap = true;
     for (int i = 0; i < kNumPads; ++i)
         if (juce::isPositiveAndBelow (padNote[(size_t) i], 128))
             t->noteToPad[(size_t) padNote[(size_t) i]] = (int8_t) i;
-    resolveEnds (*t, sample ? sample->lengthSec() : 0.0);
+    resolveEnds (*t, [this] (int track) { return trackLength (track); });
     padTable.publish (std::move (t));
     keysPadAudio = selectedPad;
     sendChangeMessage();
+}
+
+static float keyShiftOf (const juce::AudioProcessorValueTreeState&);
+
+//==============================================================================
+// Tracks.
+FlayrChopProcessor::Track FlayrChopProcessor::parkActive()
+{
+    Track t;
+    t.id = activeTrack;
+    t.sample = std::move (sample);
+    t.source = std::move (source);
+    t.stemNames = stemNames;
+    t.bpm = sampleBpm;
+    t.firstBeat = sampleFirstBeat;
+    t.sourceRate = sourceRate;
+    t.key = sampleKey;
+    t.minor = sampleMinor;
+    t.bpmFromUser = bpmFromUser;
+    t.keyFromUser = keyFromUser;
+    t.refinedFromStems = refinedFromStems;
+    t.original = sampleOriginal;
+    t.library = sampleLibrary;
+    t.missing = missingFile;
+    sample = nullptr;
+    source = nullptr;
+    stemNames.clear();
+    numStemsAudio = 0;
+    sampleOriginal = sampleLibrary = missingFile = juce::File();
+    return t;
+}
+
+void FlayrChopProcessor::unpark (Track&& t)
+{
+    activeTrack = t.id;
+    sample = std::move (t.sample);
+    source = std::move (t.source);
+    stemNames = t.stemNames;
+    numStemsAudio = stemNames.size();
+    sampleBpm = t.bpm;
+    sampleFirstBeat = t.firstBeat;
+    sourceRate = t.sourceRate;
+    sampleKey = t.key;
+    sampleMinor = t.minor;
+    bpmFromUser = t.bpmFromUser;
+    keyFromUser = t.keyFromUser;
+    refinedFromStems = t.refinedFromStems;
+    sampleOriginal = t.original;
+    sampleLibrary = t.library;
+    missingFile = t.missing;
+}
+
+const FlayrChopProcessor::Track* FlayrChopProcessor::findParked (int id) const
+{
+    for (const auto& t : parked)
+        if (t.id == id)
+            return &t;
+    return nullptr;
+}
+
+double FlayrChopProcessor::trackLength (int id) const
+{
+    if (id == activeTrack)
+        return sample != nullptr ? sample->lengthSec() : 1.0e9;
+    const auto* t = findParked (id);
+    return t != nullptr && t->sample != nullptr ? t->sample->lengthSec() : 1.0e9; // not loaded yet: keep its times
+}
+
+const LoadedSample* FlayrChopProcessor::getTrackSample (int id) const
+{
+    if (id == activeTrack)
+        return sample.get();
+    const auto* t = findParked (id);
+    return t != nullptr ? t->sample.get() : nullptr;
+}
+
+const LoadedSample* FlayrChopProcessor::getPadSample (int pad) const
+{
+    if (! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue())
+        return sample.get();
+    return getTrackSample (pads[(size_t) pad].track);
+}
+
+bool FlayrChopProcessor::padOnScreen (int pad) const
+{
+    return juce::isPositiveAndBelow (pad, kNumPads) && (! pads[(size_t) pad].hasCue() || pads[(size_t) pad].track == activeTrack || pads[(size_t) pad].track < 0);
+}
+
+// What a pad of this track renders from, at this tempo and key: its render matches while this does.
+uint64_t FlayrChopProcessor::renderKeyOf (const Track& t) const
+{
+    if (t.source == nullptr)
+        return 0;
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h] (uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    const auto bits = [] (double d) { uint64_t u; std::memcpy (&u, &d, sizeof u); return u; };
+    mix (t.source->id);
+    mix (bits (std::round (speedFor (t.bpm) * 1.0e6)));
+    mix (bits (std::round (keyShiftOf (apvts) * 1.0e4)));
+    mix (apvts.getRawParameterValue ("stretch")->load() > 0.5f ? 1 : 2);
+    mix (apvts.getRawParameterValue ("formant")->load() > 0.5f ? 3 : 4);
+    for (const float g : readGlobals().stemGain)
+        mix (bits (std::round ((double) g * 1.0e4)));
+    return h == 0 ? 1 : h;
+}
+
+std::array<uint64_t, kNumPads> FlayrChopProcessor::renderKeys() const
+{
+    std::array<uint64_t, kNumPads> keys {};
+    // The track on screen's own key too: just after a switch its pads play from these until the main render lands.
+    Track shown;
+    shown.source = source;
+    shown.bpm = sampleBpm;
+    const auto shownKey = renderKeyOf (shown);
+    for (int i = 0; i < kNumPads; ++i)
+        if (const auto& p = pads[(size_t) i]; p.hasCue())
+        {
+            if (p.track == activeTrack || p.track < 0)
+                keys[(size_t) i] = shownKey;
+            else if (const auto* t = findParked (p.track))
+                keys[(size_t) i] = renderKeyOf (*t);
+        }
+    return keys;
+}
+
+std::vector<FlayrChopProcessor::TrackInfo> FlayrChopProcessor::getTracks() const
+{
+    std::vector<TrackInfo> out;
+    const auto nameOf = [] (const std::shared_ptr<LoadedSample>& s, const juce::File& original, const juce::File& missing) {
+        return (s != nullptr ? original : missing).getFileNameWithoutExtension();
+    };
+    if (sample != nullptr || missingFile != juce::File())
+        out.push_back ({ activeTrack, sample != nullptr ? nameOf (sample, sampleOriginal, missingFile) : missingFile.getFileNameWithoutExtension(), true,
+                         sample == nullptr && missingFile != juce::File(), sample == nullptr && missingFile == juce::File() });
+    for (const auto& t : parked)
+        out.push_back ({ t.id, nameOf (t.sample, t.original, t.missing), false, t.sample == nullptr, false });
+    for (const auto& t : pendingTracks)
+        out.push_back ({ (int) t.getProperty ("id"), juce::File (t.getProperty ("path").toString()).getFileNameWithoutExtension(), false, false, true });
+    std::sort (out.begin(), out.end(), [] (const TrackInfo& a, const TrackInfo& b) { return a.id < b.id; });
+    return out;
+}
+
+bool FlayrChopProcessor::showTrack (int id)
+{
+    if (id == activeTrack)
+        return true;
+    const auto it = std::find_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; });
+    if (it == parked.end() || busy != Busy::None || pendingPadState != nullptr)
+        return false;
+    auto next = std::move (*it);
+    parked.erase (it);
+    if (auto shown = parkActive(); shown.sample != nullptr || shown.missing != juce::File())
+        parked.push_back (std::move (shown));
+    unpark (std::move (next));
+    bool hasSlices = false;
+    for (const auto& p : pads)
+        hasSlices = hasSlices || (p.hasCue() && p.track == activeTrack);
+    if (! hasSlices && sample != nullptr)
+    {
+        publishPads(); // its pads' track first: the new chops are the one on screen's
+        chopOntoEmptyBank();
+    }
+    else if (selection.count() <= 1 && (! pads[(size_t) selectedPad].hasCue() || pads[(size_t) selectedPad].track != activeTrack))
+        for (int i = 0; i < kNumPads; ++i) // its first slice selected, and its bank shown
+            if (pads[(size_t) i].hasCue() && pads[(size_t) i].track == activeTrack)
+            {
+                selectedPad = i;
+                bank = i / kPadsPerBank;
+                selection.reset();
+                selection.set ((size_t) i);
+                break;
+            }
+    stop();
+    setPlayhead (0.0);
+    padClipboard.clear();
+    status = {};
+    if (source != nullptr)
+        renderer.request (currentRenderSettings());
+    publishPads();
+    return true;
+}
+
+void FlayrChopProcessor::removeTrack (int id)
+{
+    if (busy != Busy::None || pendingPadState != nullptr)
+        return;
+    clearHistory(); // the steps before would bring back slices of audio that is gone
+    for (auto& p : pads)
+        if (p.hasCue() && p.track == id)
+            p = Pad {};
+    if (id == activeTrack)
+    {
+        parkActive();
+        if (! parked.empty())
+        {
+            auto next = std::move (parked.front());
+            parked.erase (parked.begin());
+            unpark (std::move (next));
+        }
+        stop();
+        setPlayhead (0.0);
+        if (source != nullptr)
+            renderer.request (currentRenderSettings());
+    }
+    else
+        parked.erase (std::remove_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; }), parked.end());
+    publishPads();
+}
+
+juce::ValueTree FlayrChopProcessor::trackState (const Track& t) const
+{
+    juce::ValueTree s ("Track");
+    s.setProperty ("id", t.id, nullptr);
+    s.setProperty ("path", (t.sample != nullptr ? t.original : t.missing).getFullPathName(), nullptr);
+    if (t.sample != nullptr && t.library != juce::File())
+        s.setProperty ("libraryPath", t.library.getFullPathName(), nullptr);
+    s.setProperty ("bpm", t.bpm, nullptr);
+    s.setProperty ("firstBeat", t.firstBeat, nullptr);
+    s.setProperty ("key", t.key, nullptr);
+    s.setProperty ("minor", t.minor, nullptr);
+    s.setProperty ("bpmFromUser", t.bpmFromUser, nullptr);
+    s.setProperty ("keyFromUser", t.keyFromUser, nullptr);
+    return s;
+}
+
+// A project or a kit: its track on screen keeps the id it had, the others load after it.
+void FlayrChopProcessor::restoreTracks (const juce::ValueTree& s)
+{
+    parked.clear();
+    pendingTracks.clear();
+    activeTrack = juce::jlimit (0, 1 << 20, (int) s.getProperty ("track", 0));
+    nextTrackId = activeTrack + 1;
+    std::set<int> ids { activeTrack };
+    for (const auto& t : s)
+        if (t.hasType ("Track"))
+        {
+            const int id = juce::jlimit (0, 1 << 20, (int) t.getProperty ("id", -1));
+            if (! ids.insert (id).second || t.getProperty ("path").toString().isEmpty())
+                continue;
+            auto copy = t.createCopy();
+            copy.setProperty ("id", id, nullptr);
+            pendingTracks.push_back (copy);
+            nextTrackId = juce::jmax (nextTrackId, id + 1);
+        }
+}
+
+// The saved tracks not on screen, one at a time on the worker: each a track beside the others, or a missing one.
+void FlayrChopProcessor::loadNextTrack()
+{
+    if (pendingTracks.empty() || busy != Busy::None || loadingTrack)
+        return;
+    const auto t = pendingTracks.front();
+    const auto path = remapLegacyProductPath (t.getProperty ("path").toString());
+    const auto libraryPath = remapLegacyProductPath (t.getProperty ("libraryPath").toString());
+    std::vector<juce::File> candidates;
+    if (isSafeProjectPath (path))
+        candidates.push_back (juce::File (path));
+    if (isSafeProjectPath (libraryPath))
+        if (const juce::File f (libraryPath); f.isAChildOf (sampleLibraryFolder()))
+            candidates.push_back (f);
+    const double rate = hostRate.load() > 0.0 ? hostRate.load() : 48000.0;
+    const auto generation = loadGeneration;
+    busy = Busy::Loading;
+    runJob ([this, t, candidates, path, rate, generation] {
+        auto loaded = std::make_shared<LoadedSample>();
+        bool ok = false;
+        for (const auto& f : candidates)
+        {
+            juce::String why;
+            if (loadSample (f, *loaded, why, [this] { return cancelJob.load(); }))
+            {
+                ok = true;
+                break;
+            }
+        }
+        std::vector<StereoPtr> stems;
+        juce::StringArray names;
+        SourcePtr src;
+        juce::File library;
+        if (ok)
+        {
+            library = isInLibrary (loaded->file) ? (loaded->file.isAChildOf (sampleLibraryFolder()) ? loaded->file : juce::File())
+                                                 : libraryCopyOf (loaded->file, [this] { return cancelJob.load(); });
+            loaded->cacheFile = library != juce::File() ? library : loaded->file;
+            loadCachedStems (loaded->cacheFile, loaded->original->size(), stems, names);
+            src = buildSource (*loaded, stems, rate, (uint64_t) juce::Time::currentTimeMillis() + (uint64_t) (int) t.getProperty ("id"));
+        }
+        std::lock_guard<std::mutex> lock (inboxMutex);
+        inbox.push_back ([this, t, ok, loaded, names, src, rate, library, path, generation] {
+            loadingTrack = false;
+            busy = Busy::None;
+            if (generation != loadGeneration || pendingTracks.empty() || pendingTracks.front() != t)
+                return; // another project or kit took over
+            pendingTracks.erase (pendingTracks.begin());
+            Track track;
+            track.id = (int) t.getProperty ("id");
+            const auto finiteOr = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
+            const auto& a = loaded->analysis; // a track just added has nothing saved yet
+            track.bpm = juce::jlimit (20.0, 400.0, finiteOr (t.getProperty ("bpm", ok && a.bpm > 0 ? a.bpm : 120.0), 120.0));
+            track.firstBeat = juce::jmax (0.0, finiteOr (t.getProperty ("firstBeat", ok ? a.firstBeatSec : 0.0), 0.0));
+            track.key = ((int) t.getProperty ("key", ok ? a.key : 0) % 12 + 12) % 12;
+            track.minor = t.getProperty ("minor", ok && a.minor);
+            track.bpmFromUser = t.getProperty ("bpmFromUser", false);
+            track.keyFromUser = t.getProperty ("keyFromUser", false);
+            track.original = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+            if (ok)
+            {
+                track.sample = loaded;
+                track.source = src;
+                track.stemNames = names;
+                track.sourceRate = rate;
+                track.library = library;
+            }
+            else
+                track.missing = track.original;
+            const auto shownId = track.id;
+            parked.push_back (std::move (track));
+            for (auto& p : pads) // its pads, now that its length is known
+                if (p.hasCue() && p.track == (int) t.getProperty ("id"))
+                    p = sanitise (p, trackLength (p.track));
+            publishPads();
+            if ((bool) t.getProperty ("show", false))
+                showTrack (shownId);
+            loadNextTrack();
+        });
+    });
+    loadingTrack = true; // after runJob, which ends any job before it
 }
 
 void FlayrChopProcessor::setPad (int i, const Pad& p, const juce::String& editName)
@@ -1160,7 +1494,6 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
                                      const juce::String& editName)
 {
     beginEdit (editName);
-    const double length = sample ? sample->lengthSec() : 0.0;
     bool any = false;
     for (int i : which)
     {
@@ -1168,7 +1501,7 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
             continue;
         auto p = pads[(size_t) i];
         edit (p);
-        pads[(size_t) i] = sanitise (p, length);
+        pads[(size_t) i] = sanitise (p, trackLength (p.track < 0 ? activeTrack : p.track));
         any = true;
     }
     if (any)
@@ -1179,6 +1512,7 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
 FlayrChopProcessor::HistoryEntry FlayrChopProcessor::captureHistory (const juce::String& name) const
 {
     HistoryEntry e;
+    e.track = activeTrack;
     e.pads = pads;
     e.notes = padNote;
     e.bpm = sampleBpm;
@@ -1216,12 +1550,15 @@ void FlayrChopProcessor::applyHistory (const HistoryEntry& e)
     const juce::ScopedValueSetter<bool> guard (restoringHistory, true);
     pads = e.pads;
     padNote = e.notes;
-    sampleBpm = e.bpm;
-    sampleFirstBeat = e.firstBeat;
-    sampleKey = e.key;
-    sampleMinor = e.minor;
-    bpmFromUser = e.bpmFromUser;
-    keyFromUser = e.keyFromUser;
+    if (e.track == activeTrack) // the tempo and key of the track on screen then
+    {
+        sampleBpm = e.bpm;
+        sampleFirstBeat = e.firstBeat;
+        sampleKey = e.key;
+        sampleMinor = e.minor;
+        bpmFromUser = e.bpmFromUser;
+        keyFromUser = e.keyFromUser;
+    }
     publishPads();
     sendChangeMessage();
 }
@@ -1316,6 +1653,9 @@ void FlayrChopProcessor::setCue (int pad, double seconds)
     if (snapUI)
         seconds = analysis::snapToTransient (sample->analysis, seconds, 0.03);
     auto p = pads[(size_t) pad];
+    if (p.track != activeTrack) // a time on the track on screen
+        p.end = -1.0;
+    p.track = -1;
     p.cue = seconds;
     if (p.end <= p.cue)
         p.end = -1.0;
@@ -1338,7 +1678,7 @@ int FlayrChopProcessor::padAtTime (double seconds) const
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto& p = t->pads[(size_t) i];
-        if (p.hasCue() && seconds >= p.cue && seconds < t->endSec[(size_t) i])
+        if (p.hasCue() && p.track == activeTrack && seconds >= p.cue && seconds < t->endSec[(size_t) i])
             if (best < 0 || p.cue > t->pads[(size_t) best].cue)
                 best = i;
     }
@@ -1409,7 +1749,9 @@ int FlayrChopProcessor::getTargetKey() const
     return (((sampleKey + shift) % 12) + 12) % 12;
 }
 
-double FlayrChopProcessor::getTargetBpm() const
+double FlayrChopProcessor::getTargetBpm() const { return targetBpmFor (sampleBpm); }
+
+double FlayrChopProcessor::targetBpmFor (double sampleBpm) const
 {
     const float modeRaw = apvts.getRawParameterValue ("tempoMode")->load();
     const int mode = std::isfinite (modeRaw) ? juce::jlimit (0, 2, (int) modeRaw) : 0;
@@ -1433,9 +1775,11 @@ double FlayrChopProcessor::getTargetBpm() const
     return sampleBpm;
 }
 
-double FlayrChopProcessor::getSpeed() const
+double FlayrChopProcessor::getSpeed() const { return speedFor (sampleBpm); }
+
+double FlayrChopProcessor::speedFor (double sampleBpm) const
 {
-    const double target = getTargetBpm();
+    const double target = targetBpmFor (sampleBpm);
     if (! (sampleBpm > 0.0) || ! std::isfinite (target) || ! (target > 0.0))
         return 1.0;
     return juce::jlimit (0.25, 4.0, target / sampleBpm);
@@ -1455,6 +1799,7 @@ RenderSettings FlayrChopProcessor::currentRenderSettings() const
 //==============================================================================
 void FlayrChopProcessor::runJob (std::function<void()> job)
 {
+    loadingTrack = false; // a saved track's load it ends is tried again (see timerCallback)
     cancelJob = true;
     worker.reset();
     cancelJob = false;
@@ -1507,7 +1852,46 @@ void FlayrChopProcessor::loadFile (const juce::File& file)
         pendingPadState->setProperty ("path", file.getFullPathName(), nullptr);
         pendingPadState->removeProperty ("libraryPath", nullptr);
     }
-    loadCandidates (file, { file }, {});
+    // Beside the others when the track on screen has slices; else in its place.
+    bool used = false;
+    for (const auto& p : pads)
+        used = used || (p.hasCue() && p.track == activeTrack);
+    const bool beside = pendingPadState == nullptr && sample != nullptr && used && (int) parked.size() + 1 < kMaxTracks;
+    loadCandidates (file, { file }, {}, beside ? LoadInto::NewTrack : LoadInto::Screen);
+}
+
+void FlayrChopProcessor::addTracks (const juce::Array<juce::File>& files)
+{
+    bool first = true;
+    for (const auto& f : files)
+    {
+        if ((int) (parked.size() + pendingTracks.size()) + 1 >= kMaxTracks)
+        {
+            setStatus ("Up to " + juce::String (kMaxTracks) + " tracks: close one first");
+            break;
+        }
+        juce::ValueTree t ("Track");
+        t.setProperty ("id", nextTrackId++, nullptr);
+        t.setProperty ("path", f.getFullPathName(), nullptr);
+        if (first)
+            t.setProperty ("show", true, nullptr); // the first one goes on screen once it's in
+        first = false;
+        pendingTracks.push_back (t);
+    }
+    sendChangeMessage();
+    loadNextTrack();
+}
+
+void FlayrChopProcessor::addTrack (const juce::File& file)
+{
+    if (sample == nullptr && missingFile == juce::File() && pendingPadState == nullptr)
+        return loadFile (file);
+    if ((int) parked.size() + 1 >= kMaxTracks)
+    {
+        setStatus ("Up to " + juce::String (kMaxTracks) + " tracks: close one first");
+        return;
+    }
+    loadCandidates (file, { file }, {}, LoadInto::NewTrack);
 }
 
 // Restoring a project: the original path first, then its library copy. Paths from the project that
@@ -1552,7 +1936,7 @@ void FlayrChopProcessor::restoreSample (const juce::String& savedPath, const juc
 }
 
 void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector<juce::File> candidates,
-                                         const juce::File& knownLibraryCopy)
+                                         const juce::File& knownLibraryCopy, LoadInto into)
 {
     const auto generation = ++loadGeneration;
     busy = Busy::Loading;
@@ -1561,7 +1945,7 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
     sendChangeMessage();
     const double rate = hostRate.load() > 0.0 ? hostRate.load() : 48000.0;
 
-    runJob ([this, original, candidates, knownLibraryCopy, rate, generation] {
+    runJob ([this, original, candidates, knownLibraryCopy, rate, generation, into] {
         auto loaded = std::make_shared<LoadedSample>();
         juce::String error;
         bool ok = false;
@@ -1582,14 +1966,15 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
         {
             const bool gone = isSafeProjectPath (original.getFullPathName()) && ! original.existsAsFile();
             std::lock_guard<std::mutex> lock (inboxMutex);
-            inbox.push_back ([this, error, original, gone, generation] {
+            inbox.push_back ([this, error, original, gone, generation, into] {
                 if (generation != loadGeneration)
                     return; // a newer load owns the model (and the pending restore) now
                 busy = Busy::None;
                 status = gone ? "Missing file: " + original.getFullPathName() : error;
-                if (sample == nullptr && error.isNotEmpty())
+                if (sample == nullptr && error.isNotEmpty() && into == LoadInto::Screen)
                     missingFile = original;
                 sendChangeMessage();
+                loadNextTrack();
             });
             return;
         }
@@ -1614,9 +1999,14 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
         const auto refined = stems.empty() ? analysis::Result {} : analyseFromStems (*loaded, stems, names);
 
         std::lock_guard<std::mutex> lock (inboxMutex);
-        inbox.push_back ([this, loaded, names, src, rate, refined, original, library, generation] {
+        inbox.push_back ([this, loaded, names, src, rate, refined, original, library, generation, into] {
             if (generation != loadGeneration)
                 return; // an older load finishing late must not consume a newer pending restore
+            if (into == LoadInto::NewTrack && (sample != nullptr || missingFile != juce::File()))
+            {
+                parked.push_back (parkActive());
+                activeTrack = nextTrackId++;
+            }
             applyLoaded (loaded, pendingPadState != nullptr);
             sampleOriginal = original;
             sampleLibrary = library;
@@ -1628,7 +2018,8 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
             busy = Busy::None;
             status = names.isEmpty() ? juce::String() : "Stems loaded from cache";
             renderer.request (currentRenderSettings());
-            sendChangeMessage();
+            publishPads();
+            loadNextTrack();
         });
     });
 }
@@ -1638,10 +2029,9 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
 void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
 {
     const auto& a = sample->analysis;
-    const double length = sample->lengthSec();
     auto finiteOr = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
     sampleBpm = juce::jlimit (20.0, 400.0, finiteOr (st.getProperty ("bpm", a.bpm), 120.0));
-    sampleFirstBeat = juce::jlimit (0.0, length, finiteOr (st.getProperty ("firstBeat", a.firstBeatSec), 0.0));
+    sampleFirstBeat = juce::jlimit (0.0, sample->lengthSec(), finiteOr (st.getProperty ("firstBeat", a.firstBeatSec), 0.0));
     sampleKey = ((int) st.getProperty ("key", a.key) % 12 + 12) % 12;
     sampleMinor = st.getProperty ("minor", a.minor);
     bpmFromUser = st.getProperty ("bpmFromUser", false);
@@ -1673,8 +2063,9 @@ void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
             p.fx = chop::PadFx::fromString (t.getProperty ("fx", juce::String()).toString().toStdString());
             p.stemMask = (uint32_t) (juce::int64) t.getProperty ("stems", (juce::int64) 0xffffffff);
             note = (int) t.getProperty ("note", kFirstPadNote + i);
+            p.track = juce::jlimit (-1, 1 << 20, (int) t.getProperty ("track", -1));
         }
-        pads[(size_t) i] = sanitise (p, length);
+        pads[(size_t) i] = sanitise (p, trackLength (p.track < 0 ? activeTrack : p.track));
         // Duplicate or out-of-range notes fall back to the pad's default, and stay unique.
         if (! juce::isPositiveAndBelow (note, 128) || used[(size_t) note])
             note = kFirstPadNote + i;
@@ -1685,6 +2076,25 @@ void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
         padNote[(size_t) i] = note;
     }
     publishPads();
+}
+
+// A track's first chops: onto the first bank with nothing on it, if there is one.
+void FlayrChopProcessor::chopOntoEmptyBank()
+{
+    for (int b = 0; b < kNumBanks; ++b)
+    {
+        bool empty = true;
+        for (int i = 0; i < kPadsPerBank; ++i)
+            empty = empty && ! pads[(size_t) (b * kPadsPerBank + i)].hasCue();
+        if (! empty)
+            continue;
+        chop (analysis::ChopMode::Auto, kPadsPerBank, b * kPadsPerBank);
+        selectedPad = b * kPadsPerBank;
+        bank = b;
+        selection.reset();
+        selection.set ((size_t) selectedPad);
+        return;
+    }
 }
 
 void FlayrChopProcessor::applyLoaded (std::shared_ptr<LoadedSample> loaded, bool keepPads)
@@ -1710,10 +2120,11 @@ void FlayrChopProcessor::applyLoaded (std::shared_ptr<LoadedSample> loaded, bool
         if (! keepPads)
         {
             clearHistory(); // a new track starts a new session: the old steps no longer apply
-            pads.fill (Pad {});
-            chop (analysis::ChopMode::Auto, kPadsPerBank, 0);
-            selectedPad = 0;
-            bank = 0;
+            for (auto& p : pads) // its slices: those of the other tracks stay
+                if (p.track == activeTrack || ! p.hasCue())
+                    p = Pad {};
+            chopOntoEmptyBank();
+            publishPads();
         }
     }
 }
@@ -1965,7 +2376,7 @@ void FlayrChopProcessor::separateStems()
             numStemsAudio = names.size();
             status = "Stems ready";
             renderer.request (currentRenderSettings());
-            sendChangeMessage();
+            publishPads();
         });
     });
 }
@@ -2035,6 +2446,15 @@ void FlayrChopProcessor::timerCallback()
 
     // The host changed sample rate: rebuild the source at the new rate.
     const double rate = hostRate.load();
+    for (auto& t : parked)
+        if (t.sample != nullptr && rate > 0.0 && t.source != nullptr && std::abs (t.sourceRate - rate) > 1e-6)
+        {
+            std::vector<StereoPtr> st;
+            juce::StringArray names;
+            loadCachedStems (t.sample->cacheFile, t.sample->original->size(), st, names);
+            t.source = buildSource (*t.sample, st, rate, (uint64_t) juce::Time::currentTimeMillis() + (uint64_t) t.id);
+            t.sourceRate = rate;
+        }
     if (sample != nullptr && rate > 0.0 && source != nullptr && std::abs (sourceRate - rate) > 1e-6 && busy == Busy::None)
     {
         busy = Busy::Loading;
@@ -2061,10 +2481,15 @@ void FlayrChopProcessor::timerCallback()
 
     drainCueHits();
     followMidiHit();
+    if (busy == Busy::None)
+        loadNextTrack(); // saved tracks still to load
 
-    if (source != nullptr)
+    if (renderKeys() != publishedKeys || (source != nullptr ? source->id : 0) != publishedSource)
+        publishPads(); // a new tempo, key or stems: the other tracks' pads wait for renders to match
+    if (source != nullptr || ! parked.empty())
     {
-        renderer.request (currentRenderSettings());
+        if (source != nullptr)
+            renderer.request (currentRenderSettings());
 
         // Pads with their own key shift / stretch get their own renders.
         std::vector<PadJob> jobs;
@@ -2086,9 +2511,34 @@ void FlayrChopProcessor::timerCallback()
             j.formant = formant;
             jobs.push_back (j);
         }
+        // The other tracks' pads, each from its own track.
+        const float semis = keyShiftOf (apvts);
+        const bool hq = apvts.getRawParameterValue ("stretch")->load() > 0.5f;
+        for (int i = 0; i < kNumPads; ++i)
+        {
+            const auto& p = pads[(size_t) i];
+            const auto* t = p.hasCue() && p.track != activeTrack ? findParked (p.track) : nullptr;
+            if (t == nullptr || t->source == nullptr)
+                continue;
+            PadJob j;
+            j.pad = i;
+            j.startSec = p.cue;
+            j.endSec = padEnd (i);
+            j.keyShift = p.keyShift;
+            j.stretch = p.renderStretch();
+            j.mask = p.stemMask;
+            j.stemGain = stemGains;
+            j.formant = formant;
+            j.source = t->source;
+            j.speed = speedFor (t->bpm);
+            j.semis = semis;
+            j.hqStretch = hq;
+            j.key = renderKeyOf (*t);
+            jobs.push_back (j);
+        }
         renderer.requestPads (jobs);
         keysPadAudio = selectedPad;
-        if (apvts.getRawParameterValue ("keys")->load() > 0.5f && pads[(size_t) selectedPad].hasCue())
+        if (apvts.getRawParameterValue ("keys")->load() > 0.5f && pads[(size_t) selectedPad].hasCue() && pads[(size_t) selectedPad].track == activeTrack)
         {
             KeysSettings k;
             k.pad = selectedPad;
@@ -2170,6 +2620,7 @@ void FlayrChopProcessor::setCueAtPlayhead (int pad)
         t = liveCueTime (sample->analysis, t);
     auto p = pads[(size_t) pad];
     const bool wasEmpty = ! p.hasCue();
+    p.track = -1;
     p.cue = juce::jlimit (0.0, juce::jmax (0.0, sample->lengthSec() - 0.01), t);
     p.end = -1.0;
     // Settings configured on an empty pad (level, pan, filter, ...) stay: only the cue changes.
@@ -2326,7 +2777,7 @@ void FlayrChopProcessor::nudge (const std::vector<int>& which, double seconds)
     for (int i : which)
     {
         auto& p = pads[(size_t) i];
-        if (! p.hasCue())
+        if (! p.hasCue() || p.track != activeTrack)
             continue;
         p.cue = juce::jlimit (0.0, sample->lengthSec() - 0.01, p.cue + seconds);
         if (p.end >= 0.0 && p.end <= p.cue + 0.005)
@@ -2337,7 +2788,7 @@ void FlayrChopProcessor::nudge (const std::vector<int>& which, double seconds)
 
 void FlayrChopProcessor::setEnd (int pad, double seconds)
 {
-    if (sample == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue())
+    if (sample == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue() || pads[(size_t) pad].track != activeTrack)
         return;
     auto p = pads[(size_t) pad];
     // Dragging the end handle onto (or before) the start removes the explicit end.
@@ -2819,11 +3270,14 @@ bool FlayrChopProcessor::loadKit (const juce::File& file, juce::String& error)
     // Same audio already loaded: just take the layout (no reload, no re-render of the source).
     if (sample != nullptr && (sampleOriginal.getFullPathName() == path || sample->file.getFullPathName() == path))
     {
+        restoreTracks (s);
         applyPadState (s);
+        loadNextTrack();
         setStatus ("Kit loaded: " + file.getFileNameWithoutExtension());
         return true;
     }
     // Different audio: reuse the project-restore path so tempo, key and pads land with the sample.
+    restoreTracks (s);
     pendingPadState = std::make_unique<juce::ValueTree> (s.createCopy());
     restoreSample (path, s.getProperty ("libraryPath").toString());
     setStatus ("Loading kit: " + file.getFileNameWithoutExtension());
@@ -2879,6 +3333,16 @@ int FlayrChopProcessor::multisamplerQuota() const
         add ((sample != nullptr ? sampleOriginal : missingFile).getFullPathName());
         add (sampleLibrary.getFullPathName());
     }
+    for (const auto& t : parked)
+    {
+        add ((t.sample != nullptr ? t.original : t.missing).getFullPathName());
+        add (t.library.getFullPathName());
+    }
+    for (const auto& t : pendingTracks)
+    {
+        add (t.getProperty ("path").toString());
+        add (t.getProperty ("libraryPath").toString());
+    }
     return juce::jlimit (0, chop::ms::kStateQuota, kMaxStateBytes - 48 * 1024 - paths);
 }
 
@@ -2925,6 +3389,11 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
     s.setProperty ("minor", sampleMinor, nullptr);
     s.setProperty ("bpmFromUser", bpmFromUser, nullptr);
     s.setProperty ("keyFromUser", keyFromUser, nullptr);
+    s.setProperty ("track", activeTrack, nullptr);
+    for (const auto& t : parked)
+        s.appendChild (trackState (t), nullptr);
+    for (const auto& t : pendingTracks)
+        s.appendChild (t.createCopy(), nullptr);
     // Every pad is saved, not only the ones with a cue: an empty pad can still carry a favourite,
     // a mode, a choke group, gain and the rest, and losing that on save was silent data loss.
     for (int i = 0; i < kNumPads; ++i)
@@ -2950,6 +3419,8 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
             t.setProperty ("fx", juce::String (p.fx.toString()), nullptr);
         t.setProperty ("stems", (juce::int64) p.stemMask, nullptr);
         t.setProperty ("note", padNote[(size_t) i], nullptr);
+        if (p.hasCue())
+            t.setProperty ("track", p.track, nullptr);
         s.appendChild (t, nullptr);
     }
     // A restored project not applied yet (sample missing or still loading) saves as it came in.
@@ -3143,7 +3614,18 @@ juce::ValueTree FlayrChopProcessor::cleanSampleState (const juce::ValueTree& s)
         return {};
     juce::ValueTree out ("Sample");
     copyProperties (s, out, { "path", "libraryPath" }, kMaxPathChars);
-    copyProperties (s, out, { "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser" }, kMaxValueChars);
+    copyProperties (s, out, { "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser", "track" }, kMaxValueChars);
+    // The other tracks: as many as there can be, with an id each.
+    int tracks = 0;
+    for (const auto& t : s)
+        if (t.hasType ("Track") && tracks < kMaxTracks - 1)
+        {
+            juce::ValueTree track ("Track");
+            copyProperties (t, track, { "path", "libraryPath" }, kMaxPathChars);
+            copyProperties (t, track, { "id", "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser" }, kMaxValueChars);
+            out.appendChild (track, nullptr);
+            ++tracks;
+        }
     // The same lookup applyLoaded() makes: the first element whose index matches each pad.
     for (int i = 0; i < kNumPads; ++i)
         if (const auto t = s.getChildWithProperty ("index", i); t.isValid() && t.hasType ("Pad"))
@@ -3151,7 +3633,7 @@ juce::ValueTree FlayrChopProcessor::cleanSampleState (const juce::ValueTree& s)
             juce::ValueTree pad ("Pad");
             pad.setProperty ("index", i, nullptr);
             copyProperties (t, pad, { "cue", "end", "gain", "pan", "keyShift", "tape", "stretch", "repitch", "filter", "favorite", "attack", "release",
-                                      "mode", "reverse", "choke", "stems", "note" },
+                                      "mode", "reverse", "choke", "stems", "note", "track" },
                             kMaxValueChars);
             copyProperties (t, pad, { "fx" }, 400); // a pad's whole EQ / effects strip in one string
             out.appendChild (pad, nullptr);
@@ -3228,12 +3710,15 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
 
     const auto s = cleanSampleState (root.getChildWithName ("Sample"));
     const auto path = s.getProperty ("path").toString();
+    restoreTracks (s);
     if (s.isValid() && path.isNotEmpty())
     {
         // Kept until the sample loads, so a relink (or a save meanwhile) restores the project as it was.
         pendingPadState = std::make_unique<juce::ValueTree> (s.createCopy());
         restoreSample (path, s.getProperty ("libraryPath").toString());
     }
+    else
+        loadNextTrack();
     // Last, and it never throws: damage here can't keep the chopper from opening.
     multisampler.restoreState (root.getChildWithName (chop::ms::kStateTag));
     refreshStateSnapshot();

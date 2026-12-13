@@ -37,6 +37,7 @@ static bool waitFor (const std::function<bool()>& done, double seconds)
 
 int main (int argc, char** argv)
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0); // a crash still shows the last check reached
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc < 3)
     {
@@ -261,7 +262,7 @@ int main (int argc, char** argv)
         }
         proc.select (1, false);
         waitFor ([] { return false; }, 0.3);
-        e->filesDropped ({ files[1].getFullPathName() }, 600, 300);
+        e->dropOnPad ({ files[1].getFullPathName() }, 1); // on the pad: off it, a file is a track of its own
         settle();
         const int padNote = proc.getPadNote (1);
         check (instrument.getEngine() == chop::ms::Engine::Multisampler && instrument.getModel().zones.size() >= 5, "a drop on the chopper starts the multisampler");
@@ -975,6 +976,59 @@ int main (int argc, char** argv)
         ed->setSize (1240, 865);
         panel.refresh();
         writeShot ("-multi-fromchops");
+
+        {
+            // Tracks: two more samples beside the chopper's, the first of them on screen; every pad plays its own.
+            instrument.setEngine (chop::ms::Engine::Chopper);
+            const int before = (int) proc.getTracks().size();
+            proc.addTracks ({ files[4], files[6] });
+            const auto settled = [&] {
+                const auto t = proc.getTracks();
+                return (int) t.size() == before + 2 && std::none_of (t.begin(), t.end(), [] (const auto& i) { return i.loading; })
+                       && proc.getBusy() == FlayrChopProcessor::Busy::None && ! proc.isRendering();
+            };
+            waitFor (settled, 60);
+            waitFor ([] { return false; }, 0.5);
+            waitFor ([&] { return ! proc.isRendering(); }, 60);
+            const auto tracks = proc.getTracks();
+            check ((int) tracks.size() == before + 2 && proc.getSample() != nullptr && proc.getSample()->file == files[4],
+                   "added samples are tracks beside the first, the first of them on screen");
+            int onScreen = 0, others = 0, otherPad = -1;
+            for (int i = 0; i < chop::kNumPads; ++i)
+                if (proc.getPad (i).hasCue())
+                {
+                    if (proc.padOnScreen (i))
+                        ++onScreen;
+                    else if (++others, otherPad < 0)
+                        otherPad = i;
+                }
+            std::printf ("tracks: %d, slices on screen %d, of the others %d\n", (int) tracks.size(), onScreen, others);
+            check (onScreen > 0 && others > 0, "the new track is chopped onto empty pads, the others keep theirs");
+            if (otherPad >= 0)
+            {
+                proc.triggerPadFromUI (otherPad, true);
+                float peak = 0.0f;
+                for (int b = 0; b < 20; ++b)
+                {
+                    block.clear();
+                    proc.processBlock (block, none);
+                    peak = juce::jmax (peak, block.getMagnitude (0, 512));
+                }
+                proc.triggerPadFromUI (otherPad, false);
+                for (int b = 0; b < 40; ++b)
+                    proc.processBlock (block, none);
+                std::printf ("a pad of a track not on screen: %.3f\n", peak);
+                check (peak > 0.05f, "a pad of a track not on screen plays");
+            }
+            if (e != nullptr)
+                e->refreshAll();
+            writeShot ("-tracks");
+            check (proc.showTrack (tracks.front().id) && proc.getActiveTrack() == tracks.front().id, "a track goes back on screen");
+            waitFor ([&] { return ! proc.isRendering(); }, 60);
+            if (e != nullptr)
+                e->refreshAll();
+            writeShot ("-tracks-first");
+        }
         std::printf ("multisampler: %d zones, %d sound, %s\n", (int) zones.size(), sounding, fails == 0 ? "OK" : "FAILED");
         return fails == 0 ? 0 : 4;
     }

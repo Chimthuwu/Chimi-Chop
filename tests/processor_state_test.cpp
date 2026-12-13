@@ -55,7 +55,7 @@ static bool waitLoaded (FlayrChopProcessor& p)
 }
 
 // A few seconds of clicks, enough for the loader and analysis.
-static juce::File writeWav (const juce::File& f, double seconds)
+static juce::File writeWav (const juce::File& f, double seconds, float level = 0.5f)
 {
     const double sr = 48000.0;
     juce::AudioBuffer<float> buf (2, (int) (seconds * sr));
@@ -63,7 +63,7 @@ static juce::File writeWav (const juce::File& f, double seconds)
     for (int i = 0; i < buf.getNumSamples(); i += 24000)
         for (int j = 0; j < 200 && i + j < buf.getNumSamples(); ++j)
             for (int c = 0; c < 2; ++c)
-                buf.setSample (c, i + j, 0.5f * (1.0f - j / 200.0f));
+                buf.setSample (c, i + j, level * (1.0f - j / 200.0f));
     f.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (f);
@@ -347,12 +347,36 @@ static void testClipboardAndEmptySettings (const juce::File& longWav, const juce
     CHECK (proc.canPastePadsAt (50), "clipboard: ready before the track changes");
     CHECK (loadTrack (proc, shortWav), "clipboard: second track did not load");
     CHECK (! proc.canPastePadsAt (50), "clipboard: cleared when a new track loads");
+    const auto before50 = proc.getPad (50);
     proc.pastePadsAt (50);
-    CHECK (! proc.getPad (50).hasCue(), "clipboard: nothing is pasted after a track change");
+    CHECK (proc.getPad (50).cue == before50.cue, "clipboard: nothing is pasted after a track change");
+    // It came in beside the first: that one's slices stay, on their own track.
+    const auto tracks = proc.getTracks();
+    CHECK (tracks.size() == 2 && tracks[1].onScreen && ! tracks[0].onScreen, "tracks: the second one is beside the first, on screen");
     const double shortLen = proc.getSample()->lengthSec();
+    int ownPads = 0, otherPads = 0;
     for (int i = 0; i < chop::kNumPads; ++i)
         if (proc.getPad (i).hasCue())
-            CHECK (proc.getPad (i).cue < shortLen, "clipboard: pad %d lies inside the new audio", i);
+        {
+            if (proc.getPad (i).track == proc.getActiveTrack())
+            {
+                ++ownPads;
+                CHECK (proc.getPad (i).cue < shortLen, "clipboard: pad %d lies inside the new audio", i);
+            }
+            else
+                ++otherPads;
+        }
+    CHECK (ownPads > 0 && otherPads > 0, "tracks: slices of both (%d and %d)", ownPads, otherPads);
+    // Back to the first and again: the pads stay where they are.
+    const int first = tracks[0].id, second = tracks[1].id;
+    CHECK (proc.showTrack (first) && proc.getActiveTrack() == first && near (proc.getSample()->lengthSec(), 5.0), "tracks: the first one is back on screen");
+    CHECK (proc.showTrack (second) && near (proc.getSample()->lengthSec(), shortLen), "tracks: and the second");
+    proc.removeTrack (second);
+    CHECK (proc.getTracks().size() == 1 && proc.getActiveTrack() == first, "tracks: closing one puts another on screen");
+    for (int i = 0; i < chop::kNumPads; ++i)
+        CHECK (! proc.getPad (i).hasCue() || proc.getPad (i).track == first, "tracks: its slices went with it (pad %d)", i);
+    proc.removeTrack (first);
+    CHECK (proc.getTracks().empty() && ! proc.hasSample(), "tracks: closing the last leaves none");
 
     // Empty-pad settings survive every slice-creation path.
     CHECK (loadTrack (proc, longWav), "empty settings: reload failed");
@@ -623,6 +647,84 @@ static void testPatterns (const juce::File& wav, const juce::File& dir)
     CHECK (! copy.isPatternRunning(), "patterns: a restored project does not start playing by itself");
 }
 
+// Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.
+static void testTracks (const juce::File& loud, const juce::File& quiet)
+{
+    auto settle = [] (FlayrChopProcessor& p) { // until every render is in
+        for (int i = 0; i < 600; ++i)
+        {
+            pump (0.05);
+            if (p.getBusy() == FlayrChopProcessor::Busy::None && ! p.isRendering())
+                return;
+        }
+    };
+    auto hit = [] (FlayrChopProcessor& p, int pad) {
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, p.getPadNote (pad), (juce::uint8) 127), 0);
+        float peak = 0.0f;
+        for (int b = 0; b < 30; ++b)
+        {
+            p.processBlock (audio, midi);
+            midi.clear();
+            peak = juce::jmax (peak, audio.getMagnitude (0, 512));
+        }
+        midi.addEvent (juce::MidiMessage::noteOff (1, p.getPadNote (pad)), 0);
+        for (int b = 0; b < 60; ++b)
+        {
+            p.processBlock (audio, midi);
+            midi.clear();
+        }
+        return peak;
+    };
+    auto firstOf = [] (FlayrChopProcessor& p, int track) {
+        for (int i = 0; i < chop::kNumPads; ++i)
+            if (p.getPad (i).hasCue() && p.getPad (i).track == track && p.getPad (i).cue < 0.01)
+                return i;
+        return -1;
+    };
+
+    FlayrChopProcessor a;
+    a.prepareToPlay (48000.0, 512);
+    a.apvts.getParameter ("velocity")->setValueNotifyingHost (0.0f);
+    CHECK (loadTrack (a, loud) && loadTrack (a, quiet), "tracks: both loaded");
+    const auto tracks = a.getTracks();
+    CHECK (tracks.size() == 2, "tracks: two (%d)", (int) tracks.size());
+    if (tracks.size() != 2)
+        return;
+    settle (a);
+    const int loudPad = firstOf (a, tracks[0].id), quietPad = firstOf (a, tracks[1].id);
+    CHECK (loudPad >= 0 && quietPad >= 0, "tracks: a slice from the start of each (%d, %d)", loudPad, quietPad);
+    if (loudPad < 0 || quietPad < 0)
+        return;
+    const float l1 = hit (a, loudPad), q1 = hit (a, quietPad);
+    std::printf ("tracks: loud pad %.3f, quiet pad %.3f (quiet on screen)\n", l1, q1);
+    CHECK (l1 > 0.3f && q1 > 0.02f && q1 < 0.1f, "tracks: each pad plays its own track's audio, the one not on screen too");
+    CHECK (a.showTrack (tracks[0].id), "tracks: switched");
+    settle (a);
+    const float l2 = hit (a, loudPad), q2 = hit (a, quietPad);
+    std::printf ("tracks: loud pad %.3f, quiet pad %.3f (loud on screen)\n", l2, q2);
+    CHECK (l2 > 0.3f && q2 > 0.02f && q2 < 0.1f, "tracks: and the other way round");
+
+    // Saved and opened again: both tracks, the same one on screen, each pad on its track.
+    FlayrChopProcessor b;
+    b.prepareToPlay (48000.0, 512);
+    b.apvts.getParameter ("velocity")->setValueNotifyingHost (0.0f);
+    reopen (a, b);
+    for (int i = 0; i < 1200 && (b.getTracks().size() != 2 || b.getTracks()[0].loading || b.getTracks()[1].loading || ! b.hasSample()); ++i)
+        pump (0.05);
+    const auto restored = b.getTracks();
+    CHECK (restored.size() == 2 && b.getActiveTrack() == tracks[0].id && ! restored[0].missing && ! restored[1].missing, "tracks: a project brings both back");
+    bool same = true;
+    for (int i = 0; i < chop::kNumPads; ++i)
+        same = same && b.getPad (i).track == a.getPad (i).track && b.getPad (i).cue == a.getPad (i).cue;
+    CHECK (same, "tracks: every pad on its own track again");
+    settle (b);
+    const float l3 = hit (b, loudPad), q3 = hit (b, quietPad);
+    std::printf ("tracks: reopened, loud pad %.3f, quiet pad %.3f\n", l3, q3);
+    CHECK (l3 > 0.3f && q3 > 0.02f && q3 < 0.1f, "tracks: and both play");
+}
+
 int main()
 {
     // Unbuffered, so a CI log that ends in a crash still shows the last section reached.
@@ -641,6 +743,7 @@ int main()
     testPatterns (wav, dir);
     testPadStrips (wav);
     testClipboardAndEmptySettings (wav, writeWav (dir.getChildFile ("short.wav"), 2.0));
+    testTracks (wav, writeWav (dir.getChildFile ("quiet.wav"), 3.0, 0.05f));
     {
         // Missing sample: save, reopen that save, save again. Nothing may be lost.
         FlayrChopProcessor a;

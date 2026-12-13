@@ -120,6 +120,7 @@ private:
     void followPadModes();
     int padOfZone (const Zone&) const; // the pad it goes through, or -1
     Id zoneOfPad (int pad) const;
+    Id assetOf (const chop::LoadedSample&);
     int shownPad = -2;
     std::array<int, chop::kNumPads> seenModes = [] { std::array<int, chop::kNumPads> a; a.fill (-1); return a; }();
     void stop (int note);

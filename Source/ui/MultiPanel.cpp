@@ -2052,19 +2052,13 @@ ms::Id MultiPanel::zoneOnKey (int note, bool alone) const
 // Slices go on the pads' notes that nothing plays yet; the needed pad's goes there whatever does.
 void MultiPanel::bringInChops (int neededPad)
 {
-    const auto* sample = proc.getSample();
-    if (sample == nullptr)
+    if (proc.getSample() == nullptr)
         return;
     auto& ins = instrument();
     bool anyCue = false;
     for (int i = 0; i < kNumPads; ++i)
         anyCue = anyCue || proc.getPad (i).hasCue();
 
-    Id asset = 0;
-    const auto path = sample->file.getFullPathName().toStdString();
-    for (const auto& a : ins.getModel().assets)
-        if (a.path == path)
-            asset = a.id;
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto pad = proc.getPad (i);
@@ -2074,16 +2068,12 @@ void MultiPanel::bringInChops (int neededPad)
             continue;
         if (zoneOnKey (note, true) != 0 || (! needed && zoneOnKey (note, false) != 0))
             continue;
+        const auto* sample = proc.getPadSample (i); // a slice of its own track
+        if (sample == nullptr)
+            continue;
+        const Id asset = assetOf (*sample);
         if (asset == 0)
-        {
-            const auto imported = ins.importFiles ({ sample->file });
-            if (imported.assets.empty())
-            {
-                proc.setStatus (imported.rejected.joinIntoString (", "));
-                return;
-            }
-            asset = imported.assets.front();
-        }
+            return;
         clearKey (note);
         Zone z;
         z.asset = asset;
@@ -2096,9 +2086,26 @@ void MultiPanel::bringInChops (int neededPad)
     }
 }
 
+// The multisampler's copy of a track: the asset of its file, imported the first time.
+ms::Id MultiPanel::assetOf (const LoadedSample& sample)
+{
+    auto& ins = instrument();
+    const auto path = sample.file.getFullPathName().toStdString();
+    for (const auto& a : ins.getModel().assets)
+        if (a.path == path)
+            return a.id;
+    const auto imported = ins.importFiles ({ sample.file });
+    if (imported.assets.empty())
+    {
+        proc.setStatus (imported.rejected.joinIntoString (", "));
+        return 0;
+    }
+    return imported.assets.front();
+}
+
 ms::Zone MultiPanel::fromPad (Zone z, int index) const
 {
-    const auto* sample = proc.getSample();
+    const auto* sample = proc.getPadSample (index);
     const auto pad = proc.getPad (index);
     if (sample == nullptr || ! pad.hasCue())
         return z;
@@ -2127,37 +2134,26 @@ ms::Zone MultiPanel::fromPad (Zone z, int index) const
 
 void MultiPanel::followPads()
 {
-    const auto* sample = proc.getSample();
-    if (sample == nullptr || proc.getBusy() != FlayrChopProcessor::Busy::None)
+    if (proc.getSample() == nullptr || proc.getBusy() != FlayrChopProcessor::Busy::None)
         return;
     auto& ins = instrument();
     std::vector<Zone> stale;
     for (const auto& z : ins.getModel().zones)
         if (z.chop >= 0)
         {
+            const auto* sample = proc.getPadSample (z.chop); // its pad's track: another slice there, another track
             const auto now = fromPad (z, z.chop);
             const auto* a = ms::find (ins.getModel().assets, z.asset);
-            if (! (now == z) || (a != nullptr && a->path != sample->file.getFullPathName().toStdString() && proc.getPad (z.chop).hasCue()))
+            if (! (now == z) || (sample != nullptr && a != nullptr && a->path != sample->file.getFullPathName().toStdString() && proc.getPad (z.chop).hasCue()))
                 stale.push_back (now);
         }
     if (stale.empty())
         return;
-    // Another track in the chopper: its slices take the places of the old one's.
-    Id asset = 0;
-    const auto path = sample->file.getFullPathName().toStdString();
-    for (const auto& a : ins.getModel().assets)
-        if (a.path == path)
-            asset = a.id;
-    if (asset == 0)
-    {
-        const auto ids = ins.importFiles ({ sample->file }).assets;
-        if (ids.empty())
-            return;
-        asset = ids.front();
-    }
     for (auto& z : stale)
     {
-        z.asset = asset;
+        if (const auto* sample = proc.getPadSample (z.chop))
+            if (const Id asset = assetOf (*sample); asset != 0)
+                z.asset = asset;
         ins.setZone (z);
     }
     ins.removeUnusedAssets();
@@ -2166,7 +2162,6 @@ void MultiPanel::followPads()
 
 void MultiPanel::editPads (const std::vector<Zone>& zones)
 {
-    const auto* sample = proc.getSample();
     for (auto z : zones)
     {
         if (const int pad = padOfZone (z); z.chop < 0 && pad >= 0) // a sample's LOOP and ONE SHOT are its pad's PLAYBACK
@@ -2184,6 +2179,7 @@ void MultiPanel::editPads (const std::vector<Zone>& zones)
         const auto old = fromPad (z, z.chop);
         if (z.start == old.start && z.end == old.end && z.gainDb == old.gainDb && z.pan == old.pan && z.reverse == old.reverse && z.loop == old.loop && z.oneShot == old.oneShot)
             continue;
+        const auto* sample = proc.getPadSample (z.chop);
         if (sample == nullptr || sample->fileRate <= 0.0)
             continue;
         const double rate = sample->fileRate, length = sample->lengthSec();
@@ -2923,8 +2919,8 @@ void MultiPanel::tick()
             if (h.zone.load (std::memory_order_relaxed) == z->id)
                 heads.push_back (h.frame.load (std::memory_order_relaxed));
         // A slice is the chopper's voice, so its position is the chopper's playhead.
-        const auto* sample = proc.getSample();
-        if (z->chop >= 0 && sample != nullptr && proc.sampler.activeVoices() > 0)
+        const auto* sample = proc.getPadSample (z->chop);
+        if (z->chop >= 0 && sample != nullptr && proc.padOnScreen (z->chop) && proc.sampler.activeVoices() > 0)
             if (const double at = proc.getPlayhead() * sample->fileRate; at >= (double) z->start && (z->end < 0 || at <= (double) z->end))
                 heads.push_back ((float) at);
     }

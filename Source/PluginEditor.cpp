@@ -14,6 +14,27 @@ constexpr int multiHeaderHeight = ui::TransportBar::barHeight + 38; // the bar, 
 // drags come from anywhere (a web page, a chat), and the check runs while the drag only hovers, so
 // their paths get the same guard as project paths before anything is checked on disk: a hovering
 // \\host\share\a.wav must not make Windows connect (and send the user's credentials) to host.
+juce::Array<juce::File> audioFiles (const juce::StringArray& items, bool fromText, int most = 1 << 30)
+{
+    juce::Array<juce::File> out;
+    for (auto item : items)
+    {
+        item = item.trim().unquoted();
+        if (item.startsWithIgnoreCase ("file://"))
+        {
+            if (fromText && ! item.startsWithIgnoreCase ("file:///"))
+                continue; // file://host/... names another machine
+            item = juce::URL (item).getLocalFile().getFullPathName();
+        }
+        if (! juce::File::isAbsolutePath (item) || (fromText && ! chop::isSafeProjectPath (item)))
+            continue;
+        const juce::File f (item);
+        if (chop::isAudioFile (f) && f.existsAsFile() && out.size() < most)
+            out.addIfNotAlreadyThere (f);
+    }
+    return out;
+}
+
 juce::File firstAudioFile (const juce::StringArray& items, bool fromText)
 {
     for (auto item : items)
@@ -234,6 +255,9 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     workspace.onTabChanged = [this] { refreshAll(); };
 
     addAndMakeVisible (waveTools);
+    addChildComponent (trackTabs);
+    trackTabs.onChanged = [this] { wave.viewLen = 0.0; refreshAll(); };
+    trackTabs.onChooseFiles = [this] { choosFile(); };
     waveTools.onZoomOut = [this] { wave.zoomAround (proc.getPlayhead(), 2.0); };
     waveTools.onZoomIn = [this] { wave.zoomAround (proc.getPlayhead(), 0.5); };
     waveTools.onFit = [this] {
@@ -423,6 +447,7 @@ void FlayrChopEditor::refreshAll()
         wave.setStemView (false);
     waveTools.setViewButtons (canShowStems, wave.isStemView());
     waveTools.setSnap (proc.snapUI);
+    trackTabs.refresh();
     overview.setVisible (proc.hasSample() && ! multiOpen); // no hollow navigation strip before a track exists
     workspace.refresh();
     resized();
@@ -649,6 +674,11 @@ void FlayrChopEditor::resized()
 
     const auto sourceArea = r; // the toolbar, waveform and overview: what the YouTube panel replaces
 
+    // The tracks: taken from the waveform's height, so the window needs no more room.
+    const bool tabsShown = ! proc.getTracks().empty();
+    trackTabs.setBounds (tabsShown ? r.removeFromTop (ui::TrackTabs::height) : juce::Rectangle<int>());
+    if (tabsShown)
+        r.removeFromTop (4);
     waveTools.setBounds (r.removeFromTop (toolsHeight));
     r.removeFromTop (toolsGap);
 
@@ -669,6 +699,7 @@ void FlayrChopEditor::resized()
 
     wave.setVisible (! youtubeOpen && ! multiOpen);
     waveTools.setVisible (! youtubeOpen && ! multiOpen);
+    trackTabs.setVisible (! youtubeOpen && ! multiOpen && tabsShown);
     overview.setVisible (! youtubeOpen && ! multiOpen && proc.hasSample());
     youtubePanel.setVisible (youtubeOpen);
     youtubePanel.setBounds (youtubeOpen ? sourceArea : juce::Rectangle<int>());
@@ -960,9 +991,18 @@ void FlayrChopEditor::filesDropped (const juce::StringArray& files, int x, int y
     }
     hoverPad = -1;
     highlightDropTarget (-1);
-    if (proc.hasSample()) // one more sample: the chops and this one become a multisampler
+    // On a pad: the pad's slice and these take turns, in the multisampler.
+    if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad >= 0)
     {
-        addToMulti (files, padAtScreen (localPointToGlobal (juce::Point<int> (x, y))));
+        addToMulti (files, pad);
+        return;
+    }
+    // Anywhere else: each one a track, beside those already here.
+    if (const auto all = audioFiles (files, false, FlayrChopProcessor::kMaxTracks); all.size() > 1 && ! proc.isFileMissing())
+    {
+        wave.viewLen = 0.0;
+        proc.addTracks (all);
+        refreshAll();
         return;
     }
     loadDropped (firstAudioFile (files, false));
@@ -1009,13 +1049,8 @@ void FlayrChopEditor::loadDropped (const juce::File& f)
         multi.dropFiles ({ f.getFullPathName() }, { -1, -1 });
         return;
     }
-    if (proc.hasSample())
-    {
-        addToMulti ({ f.getFullPathName() }, -1);
-        return;
-    }
     wave.viewLen = 0.0;
-    proc.loadFile (f);
+    proc.loadFile (f); // beside the track on screen once that has slices, else in its place
 }
 
 void FlayrChopEditor::addToMulti (const juce::StringArray& paths, int pad)
@@ -1029,14 +1064,19 @@ void FlayrChopEditor::addToMulti (const juce::StringArray& paths, int pad)
 void FlayrChopEditor::choosFile()
 {
     chooser = std::make_unique<juce::FileChooser> ("Load a sample", juce::File(), chop::audioFileWildcards().joinIntoString (";"));
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
                           [this] (const juce::FileChooser& fc) {
-                              const auto f = fc.getResult();
-                              if (f.existsAsFile())
-                              {
-                                  wave.viewLen = 0.0;
-                                  proc.loadFile (f);
-                              }
+                              juce::Array<juce::File> files;
+                              for (const auto& f : fc.getResults())
+                                  if (f.existsAsFile())
+                                      files.add (f);
+                              wave.viewLen = 0.0;
+                              if (files.size() == 1 || (files.size() > 1 && proc.isFileMissing()))
+                                  proc.loadFile (files[0]);
+                              else if (files.size() > 1)
+                                  proc.addTracks (files);
+                              refreshAll();
                           });
 }
 

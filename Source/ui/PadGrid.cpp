@@ -196,7 +196,7 @@ PadCell::~PadCell()
 
 void PadCell::drawThumbnail (juce::Graphics& g, juce::Rectangle<float> area, int sliceIndex) const
 {
-    const auto* s = proc.getSample();
+    const auto* s = proc.getPadSample (sliceIndex);
     if (s == nullptr)
         return;
     const auto& ov = s->overview;
@@ -216,7 +216,7 @@ void PadCell::drawThumbnail (juce::Graphics& g, juce::Rectangle<float> area, int
 
 void PadCell::paintThumbnail (juce::Graphics& g, juce::Rectangle<int> area)
 {
-    const auto* sample = proc.getSample();
+    const auto* sample = proc.getPadSample (pad);
     if (sample == nullptr || area.isEmpty())
         return;
     const auto p = proc.getPad (pad);
@@ -269,6 +269,10 @@ void PadCell::paint (juce::Graphics& g)
         if (p.reverse) face.badges << "REV ";
         if (p.repitch) face.badges << "RP ";
         if (p.stemMask != 0xffffffffu && proc.numStems() > 0) face.badges << "STEM ";
+        if (const auto tracks = proc.getTracks(); tracks.size() > 1) // whose slice: the track's number
+            for (size_t t = 0; t < tracks.size(); ++t)
+                if (tracks[t].id == p.track)
+                    face.badges << "T" << (int) t + 1 << " ";
         face.badges = face.badges.trim();
         face.strongBadges = p.mode != PadMode::Trigger || p.reverse;
         face.paintThumbnail = [this, &g] (juce::Rectangle<int> area) { paintThumbnail (g, area); };
@@ -278,6 +282,8 @@ void PadCell::paint (juce::Graphics& g)
 
 void PadCell::select (bool additive)
 {
+    if (! additive && ! proc.padOnScreen (pad) && proc.getMultisampler().getEngine() != chop::ms::Engine::Multisampler)
+        proc.showTrack (proc.trackOfPad (pad)); // its track on screen, to edit the slice
     proc.select (pad, additive);
     if (onSelect) onSelect();
 }

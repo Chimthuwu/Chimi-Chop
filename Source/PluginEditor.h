@@ -11,6 +11,7 @@
 #include "ui/PadInspector.h"
 #include "ui/StemMixer.h"
 #include "ui/Theme.h"
+#include "ui/TrackTabs.h"
 #include "ui/TransportBar.h"
 #include "ui/WaveformView.h"
 #include "ui/WaveformToolbar.h"
@@ -58,6 +59,8 @@ public:
     void unfloatBank (int bank);
     juce::Image floatingBankImage (int bank);
     void setPadFxOpen (bool open) { inspector.setFxMode (open); refreshAll(); }
+    // Files dropped on a pad of the chopper: they and its slice take turns, in the multisampler.
+    void dropOnPad (const juce::StringArray& files, int pad) { addToMulti (files, pad); }
     void setWorkspaceTab (int tab) { workspace.setTab ((ui::WorkspacePanel::Tab) juce::jlimit (0, 3, tab)); refreshAll(); }
     // The YouTube panel stands in for the waveform; the snapshot tool uses this too.
     void setYouTubeOpen (bool shouldBeOpen);
@@ -105,6 +108,7 @@ private:
     ui::Overview overview { proc, wave };
     ui::PadBanks pads { proc };
     ui::WaveformToolbar waveTools { proc };
+    ui::TrackTabs trackTabs { proc };
     ui::YouTubePanel youtubePanel { proc };
     ui::MultiPanel multi { proc };
     bool multiOpen = false; // follows the selected engine

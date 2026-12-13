@@ -6,6 +6,9 @@ namespace ui
 {
 namespace
 {
+// The waveform is the track on screen's: slices of the other tracks aren't on it.
+chop::Pad shownPad (const FlayrChopProcessor& proc, int pad) { return proc.padOnScreen (pad) ? proc.getPad (pad) : chop::Pad {}; }
+
 constexpr float flagHeight = 16.0f;
 constexpr float rulerHeight = 22.0f;
 constexpr float footerHeight = 18.0f;
@@ -35,7 +38,7 @@ void Waveform::timerCallback()
 
 void Waveform::audition (int pad)
 {
-    if (! proc.getPad (pad).hasCue())
+    if (! shownPad (proc, pad).hasCue())
         return;
     timerCallback();
     proc.select (pad, false);
@@ -67,7 +70,7 @@ bool Waveform::keyPressed (const juce::KeyPress& key)
             showMenu (proc.getPlayhead(), proc.selectedPad, false);
         return true;
     }
-    if (key.getKeyCode() == juce::KeyPress::returnKey && proc.getPad (proc.selectedPad).hasCue())
+    if (key.getKeyCode() == juce::KeyPress::returnKey && shownPad (proc, proc.selectedPad).hasCue())
     {
         if (! isTimerRunning())
             audition (proc.selectedPad);
@@ -136,7 +139,7 @@ int Waveform::flagAt (juce::Point<float> p) const
     float bestD = 1e9f;
     for (int i = 0; i < kNumPads; ++i)
     {
-        const auto pad = proc.getPad (i);
+        const auto pad = shownPad (proc, i);
         if (! pad.hasCue())
             continue;
         const float x = xAt (pad.cue);
@@ -163,7 +166,7 @@ int Waveform::endHandleAt (juce::Point<float> p) const
         return -1;
     for (int i : proc.getSelection())
     {
-        if (! proc.getPad (i).hasCue())
+        if (! shownPad (proc, i).hasCue())
             continue;
         const float x = xAt (proc.padEnd (i));
         if (p.x >= x - 14.0f && p.x <= x + 4.0f)
@@ -181,7 +184,7 @@ void Waveform::drawCueFlags (juce::Graphics& g, bool inBankPass)
         const bool active = i == sel || proc.isSelected (i);
         if ((inBank || active) != inBankPass)
             continue;
-        auto pad = proc.getPad (i);
+        auto pad = shownPad (proc, i);
         if (i == draggingPad)
             pad.cue = dragTime;
         if (! pad.hasCue())
@@ -256,7 +259,7 @@ void Waveform::paintBase (juce::Graphics& g)
     // Selected slices sit behind the waveform, tinted only enough to read as a region.
     for (int i : selection)
     {
-        const auto p = proc.getPad (i);
+        const auto p = shownPad (proc, i);
         if (! p.hasCue())
             continue;
         const double endT = i == draggingEnd ? dragTime : proc.padEnd (i);
@@ -454,10 +457,10 @@ void Waveform::paintBase (juce::Graphics& g)
     // Slice end handles.
     for (int i : selection)
     {
-        if (! proc.getPad (i).hasCue())
+        if (! shownPad (proc, i).hasCue())
             continue;
         const float x = xAt (i == draggingEnd ? dragTime : proc.padEnd (i));
-        const bool explicitEnd = proc.getPad (i).end >= 0.0;
+        const bool explicitEnd = shownPad (proc, i).end >= 0.0;
         juce::Path tab;
         tab.addTriangle (x, bottom, x, h, x - 11.0f, h);
         g.setColour ((i == sel ? proc.theme.accent() : proc.theme.padColour (i)).withAlpha (explicitEnd ? 0.95f : 0.55f));
@@ -576,7 +579,7 @@ void Waveform::mouseMove (const juce::MouseEvent& e)
 void Waveform::showMenu (double t, int target, bool atPointer)
 {
     const int sel = target >= 0 ? target : proc.selectedPad;
-    const auto slice = proc.getPad (sel);
+    const auto slice = shownPad (proc, sel);
     if (target >= 0 && slice.hasCue())
     {
         proc.select (sel, false, true);
@@ -672,7 +675,7 @@ void Waveform::mouseDown (const juce::MouseEvent& e)
     }
     if (draggingPad >= 0)
     {
-        dragTime = proc.getPad (draggingPad).cue;
+        dragTime = shownPad (proc, draggingPad).cue;
         proc.select (draggingPad, e.mods.isShiftDown());
         if (onSelectionChanged) onSelectionChanged();
         invalidateBase();
@@ -860,7 +863,7 @@ void Overview::paintBase (juce::Graphics& g)
     const double len = s->lengthSec();
     for (int i = 0; i < kNumPads; ++i)
     {
-        const auto p = proc.getPad (i);
+        const auto p = shownPad (proc, i);
         if (! p.hasCue())
             continue;
         const bool inBank = i / kPadsPerBank == proc.bank;

@@ -110,6 +110,26 @@ public:
     void selectAll (int bank);             // every populated pad in a bank; bank < 0: in every bank
     void selectRange (int pad);            // shift-click: everything from the anchor pad to this one
 
+    // Tracks: every sample loaded into the chopper. One is on screen (the waveform, tempo, key, stems and
+    // everything above edit it); the pads of the others keep playing, each from its own track.
+    static constexpr int kMaxTracks = 16;
+    struct TrackInfo
+    {
+        int id = 0;
+        juce::String name;
+        bool onScreen = false, missing = false, loading = false;
+    };
+    std::vector<TrackInfo> getTracks() const; // by id: the order they came in
+    int getActiveTrack() const { return activeTrack; }
+    bool showTrack (int id);                  // puts it on screen; false while a job runs
+    void removeTrack (int id);                // and clears its pads
+    void addTrack (const juce::File&);        // a new track beside the others
+    void addTracks (const juce::Array<juce::File>&); // several: loaded one after another, the first shown
+    const chop::LoadedSample* getTrackSample (int id) const; // nullptr while missing or loading
+    const chop::LoadedSample* getPadSample (int pad) const;  // of the pad's track
+    bool padOnScreen (int pad) const;         // a slice of the track on screen
+    int trackOfPad (int pad) const { return juce::isPositiveAndBelow (pad, chop::kNumPads) ? pads[(size_t) pad].track : -1; }
+
     bool hasSample() const { return sample != nullptr; }
     const chop::LoadedSample* getSample() const { return sample.get(); }
     // The resampled source (mix and stems) with its immutable display envelopes. Message thread;
@@ -261,6 +281,7 @@ private:
 
     struct HistoryEntry
     {
+        int track = 0; // whose tempo and key these are
         std::array<chop::Pad, chop::kNumPads> pads {};
         std::array<int, chop::kNumPads> notes {};
         double bpm = 120.0, firstBeat = 0.0;
@@ -316,7 +337,39 @@ private:
     juce::File sampleOriginal, sampleLibrary; // what the loaded sample saves as "path" and "libraryPath"
     uint64_t loadGeneration = 0;              // only the newest load's result is applied
     void restoreSample (const juce::String& path, const juce::String& libraryPath);
-    void loadCandidates (const juce::File& original, std::vector<juce::File> candidates, const juce::File& knownLibraryCopy);
+    enum class LoadInto { Screen, NewTrack };
+    void loadCandidates (const juce::File& original, std::vector<juce::File> candidates, const juce::File& knownLibraryCopy, LoadInto = LoadInto::Screen);
+
+    // The tracks not on screen, with everything the members above hold for the one that is.
+    struct Track
+    {
+        int id = 0;
+        std::shared_ptr<chop::LoadedSample> sample;
+        chop::SourcePtr source;
+        juce::StringArray stemNames;
+        double bpm = 120.0, firstBeat = 0.0, sourceRate = 0.0;
+        int key = 0;
+        bool minor = false, bpmFromUser = false, keyFromUser = false, refinedFromStems = false;
+        juce::File original, library, missing;
+    };
+    std::vector<Track> parked;
+    int activeTrack = 0, nextTrackId = 1;
+    std::vector<juce::ValueTree> pendingTracks; // saved ones still to load, one after another
+    bool loadingTrack = false;
+    Track parkActive();
+    void unpark (Track&&);
+    const Track* findParked (int id) const;
+    double trackLength (int id) const;
+    double speedFor (double bpm) const;
+    double targetBpmFor (double bpm) const;
+    uint64_t renderKeyOf (const Track&) const;
+    std::array<uint64_t, chop::kNumPads> renderKeys() const;
+    std::array<uint64_t, chop::kNumPads> publishedKeys {};
+    uint64_t publishedSource = 0;
+    void restoreTracks (const juce::ValueTree& sampleState); // a project's or a kit's
+    void loadNextTrack();
+    void chopOntoEmptyBank();
+    juce::ValueTree trackState (const Track&) const;
     Busy busy = Busy::None;
     std::atomic<float> progress { 0.0f };
     juce::String status;

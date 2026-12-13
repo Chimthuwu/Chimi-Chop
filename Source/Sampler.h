@@ -48,6 +48,7 @@ enum class PadMode : int { Trigger = 0, Gate, Loop };
 struct Pad
 {
     double cue = -1.0;      // seconds into the source; negative = empty pad
+    int track = -1;         // whose source: a track id; -1 while empty (it takes the track on screen)
     double end = -1.0;      // seconds; negative = runs to the next cue
     float gainDb = 0.0f;
     float pan = 0.0f;       // -1..1
@@ -165,13 +166,24 @@ struct PadRender
     float keyShift = 0.0f, stretch = 0.0f;
     uint32_t mask = 0;
     double startPos = 0.0, endPos = 0.0; // in Rendered positions, for the playhead
+    // A pad of a track that isn't on screen: rendered from its own track at its own tempo, not from
+    // the main render. key: what it was made from (source, tempo, key, stems), rate: the voice's increment.
+    bool own = false;
+    uint64_t key = 0;
+    double rate = 1.0;
 
     bool matches (const Pad& p, double endSec, uint64_t gen) const
     {
-        return buf != nullptr && renderedGen == gen && std::abs (cue - p.cue) < 1e-9 && std::abs (end - endSec) < 1e-9
+        return buf != nullptr && ! own && renderedGen == gen && std::abs (cue - p.cue) < 1e-9 && std::abs (end - endSec) < 1e-9
                && std::abs (keyShift - p.keyShift) < 1e-4f && std::abs (stretch - p.renderStretch()) < 1e-4f && mask == p.stemMask;
     }
 };
+
+inline bool ownRenderMatches (const PadRender& r, const Pad& p, double endSec, uint64_t key)
+{
+    return r.buf != nullptr && r.own && r.key == key && key != 0 && std::abs (r.cue - p.cue) < 1e-9 && std::abs (r.end - endSec) < 1e-9
+           && std::abs (r.keyShift - p.keyShift) < 1e-4f && std::abs (r.stretch - p.renderStretch()) < 1e-4f && r.mask == p.stemMask;
+}
 
 struct PadRenders
 {
@@ -189,19 +201,27 @@ struct PadTable
     std::array<int, kNumPads> note {};      // the MIDI note each pad listens to
     std::array<int8_t, 128> noteToPad {};   // and the reverse, -1 when unused
     bool hasNoteMap = false;                // false for tables built by hand (tests): C1 + pad
+    // Tracks: the one on screen plays from the main render, when that is of its source; the others
+    // only from their own pad renders, made with renderKey.
+    int activeTrack = -1;                   // -1: tables built by hand, every pad is the main render's
+    uint64_t activeSource = 0;
+    std::array<uint64_t, kNumPads> renderKey {};
 };
 
 // Resolves each pad's end: its own end, else the next cue in time, else the end of the file.
-inline void resolveEnds (PadTable& t, double lengthSec)
+// Each track's pads among themselves; lengthOf (track) gives each one's length.
+template <typename LengthOf>
+inline void resolveEnds (PadTable& t, LengthOf&& lengthOf)
 {
-    std::vector<double> cues;
-    for (const auto& p : t.pads)
-        if (p.hasCue())
-            cues.push_back (p.cue);
-    std::sort (cues.begin(), cues.end());
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto& p = t.pads[(size_t) i];
+        std::vector<double> cues;
+        for (const auto& q : t.pads)
+            if (q.hasCue() && q.track == p.track)
+                cues.push_back (q.cue);
+        std::sort (cues.begin(), cues.end());
+        const double lengthSec = lengthOf (p.track);
         double e = lengthSec;
         if (p.end > p.cue && p.hasCue())
             e = std::min (p.end, lengthSec);
@@ -213,6 +233,10 @@ inline void resolveEnds (PadTable& t, double lengthSec)
         }
         t.endSec[(size_t) i] = e;
     }
+}
+inline void resolveEnds (PadTable& t, double lengthSec)
+{
+    resolveEnds (t, [lengthSec] (int) { return lengthSec; });
 }
 
 struct Globals
@@ -339,6 +363,17 @@ public:
         const auto& p = c.pads->pads[(size_t) pad];
         if (! p.hasCue())
             return;
+        // A pad of the track on screen plays from the main render once that is of its track; any other
+        // (or one caught by a switch) plays from its own render, or not at all: never another track's audio.
+        const bool onMain = c.pads->activeTrack < 0 || (p.track == c.pads->activeTrack && c.rendered->sourceId == c.pads->activeSource);
+        const PadRender* own = nullptr;
+        if (! onMain)
+        {
+            if (c.padRenders != nullptr && ownRenderMatches (c.padRenders->pads[(size_t) pad], p, c.pads->endSec[(size_t) pad], c.pads->renderKey[(size_t) pad]))
+                own = &c.padRenders->pads[(size_t) pad];
+            else
+                return;
+        }
 
         // Cut what this hit replaces: everything in mono, the same pad, or the same choke group.
         for (auto& v : voices)
@@ -359,8 +394,8 @@ public:
             stopPreview();
 
         auto& v = freeVoice();
-        // With the transport stopped, the playhead follows the latest pad hit (one playhead).
-        if (! isPreviewing())
+        // With the transport stopped, the playhead follows the latest pad hit (one playhead): of the track on screen.
+        if (! isPreviewing() && onMain)
             followVoice.store ((int) (&v - voices.data()), std::memory_order_relaxed);
         const auto& r = *c.rendered;
         v = Voice {};
@@ -380,10 +415,19 @@ public:
         v.startPos = start;
         v.endPos = std::min (end, (double) r.length());
         v.inc = r.rate;
+        if (own != nullptr)
+        {
+            useBuffer (v, own->buf.get(), v.startPos, std::max (v.startPos + 1.0, end));
+            v.padRenders = c.padRenders;
+            v.padRendersGen = c.padRenders->gen;
+            v.inc = own->rate;
+            if (c.g.keysMode)
+                v.inc *= std::pow (2.0, keysSemis / 12.0);
+        }
 
         // A pad with its own key shift / stretch plays its own render when it's ready, and
         // falls back to tape-style pitch until then.
-        if (! c.g.keysMode && p.needsRender())
+        if (own == nullptr && ! c.g.keysMode && p.needsRender())
         {
             const auto* pr = c.padRenders != nullptr ? &c.padRenders->pads[(size_t) pad] : nullptr;
             if (pr != nullptr && pr->matches (p, c.pads->endSec[(size_t) pad], r.gen))
@@ -400,7 +444,7 @@ public:
         }
 
         // Keys mode: use the time-kept render of this semitone when it is ready.
-        if (c.g.keysMode)
+        if (own == nullptr && c.g.keysMode)
         {
             const int idx = (int) std::lround (keysSemis) + kKeysRange;
             const auto* k = c.keys;
