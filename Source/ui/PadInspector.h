@@ -81,6 +81,7 @@ private:
     bool updating = false;
     bool advancedOpen = true;
     bool rangeAvailable = false, editingSlices = false;
+    bool multiSamples = false, sliceOnPad = false; // of the selection
 
     juce::Label title, info;
     juce::TextButton clearBtn { "CLEAR" }, favoriteBtn { "FAVORITE" }, noteBtn { "MIDI" };

@@ -8,6 +8,7 @@ constexpr int minimumEditorWidth = 1040;
 constexpr int minimumWaveformHeight = 156;
 // Maximum space used by the margins, transport, analysis, waveform toolbar and overview.
 constexpr int editorHeaderAndOverview = ui::TransportBar::barHeight + 196;
+constexpr int multiHeaderHeight = ui::TransportBar::barHeight + 38; // the bar, the gaps and the margins
 
 // Drops can carry several items (some hosts add companion files); the first audio file wins. Text
 // drags come from anywhere (a web page, a chat), and the check runs while the drag only hovers, so
@@ -272,6 +273,13 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     transport.onYouTube = [this] { setYouTubeOpen (! youtubeOpen); }; // the button toggles the view
 
     addChildComponent (multi);
+    multi.onPadsChanged = [this] {
+        pads.refresh();
+        for (const auto& bank : floatingBanks)
+            if (bank != nullptr && bank->isShowing())
+                bank->grid.refresh();
+        inspector.refresh();
+    };
     transport.onEngine = [this] (bool useMulti) {
         proc.getMultisampler().setEngine (useMulti ? ms::Engine::Multisampler : ms::Engine::Chopper);
         syncEngine();
@@ -488,7 +496,13 @@ void FlayrChopEditor::syncEngine()
     }
     multiOpen = wanted;
     multi.setActive (multiOpen);
+    workspace.setGlobalPage (multiOpen ? &multi.envelopePage() : nullptr);
     transport.setMulti (multiOpen);
+    workspace.setTab (ui::WorkspacePanel::Tab::Pad);
+    // It needs more height than the chopper: grow the window if the screen has room.
+    resized();
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()); display != nullptr && getHeight() < lastMinimumHeight)
+        setSize (getWidth(), juce::jmin (lastMinimumHeight, display->userArea.getHeight() - 40));
     refreshAll();
 }
 
@@ -587,7 +601,8 @@ void FlayrChopEditor::resized()
 {
     // Size the constraint against the narrowest supported layout so it remains valid during a drag.
     const int workspaceMinimum = workspace.minimumHeightForWidth (minimumEditorWidth - 28);
-    const int minimumHeight = editorHeaderAndOverview + minimumWaveformHeight + workspaceMinimum;
+    const int minimumHeight = multiOpen ? multiHeaderHeight + ui::MultiPanel::minimumHeight + workspaceMinimum
+                                        : editorHeaderAndOverview + minimumWaveformHeight + workspaceMinimum;
     if (minimumHeight != lastMinimumHeight)
     {
         // Applying the constraint may call resized() again when changing to a taller layout.
@@ -603,11 +618,19 @@ void FlayrChopEditor::resized()
     transport.setBounds (r.removeFromTop (ui::TransportBar::barHeight));
     r.removeFromTop (compact ? 8 : 10);
 
+    // The multisampler takes the place of the track and its waveform; the pads and tabs stay.
     multi.setVisible (multiOpen);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &analysis, &workspace })
-        c->setVisible (! multiOpen);
+    analysis.setVisible (! multiOpen);
+    workspace.setVisible (true);
     if (multiOpen)
+    {
+        const int gapBelow = compact ? 8 : 10;
+        const int lowerHeight = juce::jmax (workspace.minimumHeightForWidth (r.getWidth()),
+                                            juce::jmin (r.getHeight() * 44 / 100, r.getHeight() - ui::MultiPanel::minimumHeight - gapBelow));
+        workspace.setBounds (r.removeFromBottom (lowerHeight));
+        r.removeFromBottom (gapBelow);
         multi.setBounds (r);
+    }
 
     // Musical context, in its own readable band.
     analysis.setBounds (r.removeFromTop (compact ? 62 : 70));
@@ -641,7 +664,8 @@ void FlayrChopEditor::resized()
     }
     wave.setBounds (r);
     overview.setBounds (overviewArea);
-    workspace.setBounds (lower);
+    if (! multiOpen)
+        workspace.setBounds (lower);
 
     wave.setVisible (! youtubeOpen && ! multiOpen);
     waveTools.setVisible (! youtubeOpen && ! multiOpen);
@@ -924,7 +948,13 @@ void FlayrChopEditor::filesDropped (const juce::StringArray& files, int x, int y
     fileHover = false;
     if (multiOpen)
     {
-        multi.dropFiles (files, multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y)));
+        hoverPad = -1;
+        highlightDropTarget (-1);
+        if (pad >= 0)
+            multi.addToPad (files, pad, false);
+        else
+            multi.dropFiles (files, multi.getLocalPoint (this, juce::Point<int> (x, y)));
         refreshAll();
         return;
     }
@@ -947,7 +977,14 @@ bool FlayrChopEditor::isInterestedInTextDrag (const juce::String& text)
 void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
 {
     if (multiOpen)
+    {
         multi.setDropHover (multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); pad != hoverPad)
+        {
+            hoverPad = pad;
+            highlightDropTarget (pad);
+        }
+    }
     else if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad != hoverPad)
     {
         hoverPad = pad;

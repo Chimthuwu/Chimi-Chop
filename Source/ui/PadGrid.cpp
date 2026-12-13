@@ -254,6 +254,12 @@ void PadCell::paint (juce::Graphics& g)
     face.focused = hasKeyboardFocus (false);
     face.dropHighlighted = dropHighlighted;
     face.level = level;
+    if (proc.getMultisampler().getEngine() == chop::ms::Engine::Multisampler && proc.multiPadFace)
+    {
+        proc.multiPadFace (pad, face, g);
+        paintPadFace (g, getLocalBounds().toFloat().reduced (2.0f), face, proc.theme);
+        return;
+    }
     if (p.hasCue())
     {
         face.length = juce::String (proc.padEnd (pad) - p.cue, 2) + "s";
@@ -278,7 +284,7 @@ void PadCell::select (bool additive)
 
 void PadCell::startNote()
 {
-    if (! auditioning && proc.getPad (pad).hasCue())
+    if (! auditioning && (proc.getPad (pad).hasCue() || proc.getMultisampler().getEngine() == chop::ms::Engine::Multisampler))
     {
         proc.triggerPadFromUI (pad, true);
         auditioning = true;
@@ -541,7 +547,7 @@ void PadGrid::setDropTarget (int target)
 void PadGrid::paint (juce::Graphics& g)
 {
     const int used = (int) std::count_if (cells.begin(), cells.end(), [this] (const auto& cell) {
-        return proc.getPad (cell->index()).hasCue();
+        return proc.getPad (cell->index()).hasCue() || proc.padPlaysMulti (cell->index());
     });
     g.setColour (dim);
     g.setFont (monoFont (10.0f));

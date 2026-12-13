@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "PadGrid.h"
 #include "Theme.h"
 
 #include <set>
@@ -19,6 +20,10 @@ public:
     void resized() override;
 
     void setActive (bool); // also lets go of every note played here
+    // The pads below it are the chopper's: they show and play its samples.
+    void padFace (int pad, PadFace&, juce::Graphics&) const;
+    std::function<void()> onPadsChanged;
+    static constexpr int minimumHeight = 470;
     void tick();           // about 30 times a second, while shown
     void refresh();
 
@@ -47,7 +52,7 @@ public:
     // keys of the one shown first.
     void distributeSelect (bool together);
     void showList (bool);      // the rows, or else the map
-    void showEnvelopes (bool); // or else the sample
+    juce::Component& envelopePage(); // the instrument's envelopes, for the GLOBAL tab
     void select (chop::ms::Id, bool add);
 
     bool handleKey (const juce::KeyPress&);
@@ -58,7 +63,7 @@ private:
     class List;
     class Keyboard;
     class Wave;
-    class PadStrip;
+    class EnvelopePage;
     class EnvelopeGraph;
     enum class ImportMode { NamesC3 = 1, NamesC4, OneKeyEach, VelocitySplit, Layers, RoundRobin, Select };
 
@@ -110,6 +115,13 @@ private:
     void setUpKnob (Knob&, const juce::String& name);
     void focusEditor(); // so that the keyboard shortcuts work after a click
     void play (int note, int velocity);
+    void padsChanged();
+    void followPadSelection();
+    void followPadModes();
+    int padOfZone (const Zone&) const; // the pad it goes through, or -1
+    Id zoneOfPad (int pad) const;
+    int shownPad = -2;
+    std::array<int, chop::kNumPads> seenModes = [] { std::array<int, chop::kNumPads> a; a.fill (-1); return a; }();
     void stop (int note);
     void releaseKeys (bool all);
     juce::Colour colourOf (const Zone&) const;
@@ -137,12 +149,13 @@ private:
     std::unique_ptr<List> list;
     std::unique_ptr<Keyboard> keyboard;
     std::unique_ptr<Wave> wave;
-    std::unique_ptr<PadStrip> strip;
     // Amp, filter and pitch
     std::array<std::vector<std::unique_ptr<Knob>>, 3> shapeKnobs;
     std::array<std::unique_ptr<EnvelopeGraph>, 3> graphs;
     std::array<juce::Label, 3> shapeTitles;
-    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" }, monoBtn { "POLY" }, liveBtn { "LIVE SELECT" };
+    std::unique_ptr<EnvelopePage> envelopes;
+    void layoutEnvelopes (juce::Rectangle<int>);
+    juce::TextButton filterType { "LOW PASS" }, monoBtn { "POLY" }, liveBtn { "LIVE SELECT" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment, monoAttachment, liveAttachment;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> toolArea, zoneArea;

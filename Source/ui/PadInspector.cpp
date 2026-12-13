@@ -381,9 +381,12 @@ void PadInspector::refresh()
     const bool modeMixed = valueIsMixed ([] (const Pad& q) { return (float) q.mode; });
     const bool chokeMixed = valueIsMixed ([] (const Pad& q) { return (float) q.choke; });
     bool hasForward = false, hasReversed = false, hasStretch = false, hasRepitch = false;
+    multiSamples = false;
     for (const auto pad : sel)
     {
         const auto slice = proc.getPad (pad);
+        if (proc.padPlaysMulti (pad))
+            multiSamples = true;
         if (slice.hasCue())
         {
             hasForward |= ! slice.reverse;
@@ -393,7 +396,8 @@ void PadInspector::refresh()
         }
     }
     const bool reverseMixed = hasForward && hasReversed;
-    editingSlices = hasForward || hasReversed;
+    sliceOnPad = hasForward || hasReversed;
+    editingSlices = sliceOnPad || multiSamples;
     const bool favoriteMixed = valueIsMixed ([] (const Pad& q) { return q.favorite ? 1.0f : 0.0f; });
 
     const bool anyMixed = gainMixed || panMixed || filterMixed || attackMixed || releaseMixed || keyMixed
@@ -415,8 +419,11 @@ void PadInspector::refresh()
     else
     {
         title.setText ("PAD " + padLabel (i), juce::dontSendNotification);
-        title.setColour (juce::Label::textColourId, p.hasCue() ? text : dim);
-        if (p.hasCue())
+        title.setColour (juce::Label::textColourId, p.hasCue() || multiSamples ? text : dim);
+        if (multiSamples)
+            info.setText ("Multisampler: its samples on this pad   note " + (proc.getPadNote (i) >= 0 ? noteName (proc.getPadNote (i)) : juce::String ("none")),
+                          juce::dontSendNotification);
+        else if (p.hasCue())
         {
             const int note = proc.getPadNote (i);
             info.setText (timeString (p.cue) + "   " + juce::String (proc.padEnd (i) - p.cue, 2) + " s   "
@@ -532,8 +539,9 @@ void PadInspector::setRangeAvailable (bool available)
 void PadInspector::updateContext()
 {
     const bool empty = ! editingSlices;
+    // Reverse, stretch and favourite are a slice's: in the multisampler each sample has its own.
     for (auto* c : std::initializer_list<juce::Component*> { &clearBtn, &favoriteBtn, &padReverse, &speedMode })
-        c->setVisible (! empty && ! fxMode);
+        c->setVisible (! empty && ! fxMode && (c == &clearBtn || ! multiSamples));
     for (auto* k : { &padGain, &padPan, &padFilter, &padAttack, &padRelease, &padKey, &padStretch })
     {
         k->label.setVisible (! empty && ! fxMode);

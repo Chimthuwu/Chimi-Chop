@@ -566,6 +566,14 @@ public:
             bends[(size_t) channel] = std::clamp (value, -1.0f, 1.0f);
     }
 
+    // A choke group hit through the multisampler: its slices in the group, except those of that note.
+    void chokeSlices (int group, uint64_t trigger)
+    {
+        for (auto& v : voices)
+            if (v.active && v.shaped && v.trigger != trigger && v.pad >= 0 && v.choke == group)
+                v.fastRelease (sr);
+    }
+
     // The multisampler's mono mode.
     void cutSlices()
     {

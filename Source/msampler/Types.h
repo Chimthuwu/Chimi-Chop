@@ -58,6 +58,7 @@ struct Zone
     bool pingPong = false;  // the loop goes back and forth
     float loopFade = 0.0f;  // of the seam, 0..1 of the longest there is audio for (see loopFade())
     bool oneShot = false;   // plays to its end whatever the key does, and never loops
+    int pad = -1;           // whose settings and effects it goes through; -1: the pad of its key, if it has one key
     bool mute = false, solo = false;
     // The chopper's pad this is a slice of, or -1. The chopper then plays it, with all that pad does;
     // the rest here is a copy, for display and for when there is no such slice.
@@ -73,7 +74,7 @@ struct Zone
                && root == o.root && cents == o.cents && tracking == o.tracking && gainDb == o.gainDb && pan == o.pan && start == o.start
                && end == o.end && reverse == o.reverse && loop == o.loop && loopStart == o.loopStart && loopEnd == o.loopEnd
                && mute == o.mute && solo == o.solo && chop == o.chop && play == o.play
-               && pingPong == o.pingPong && loopFade == o.loopFade && oneShot == o.oneShot;
+               && pingPong == o.pingPong && loopFade == o.loopFade && oneShot == o.oneShot && pad == o.pad;
     }
 };
 
@@ -218,6 +219,7 @@ inline void sanitise (Zone& z)
     sanitise (z.select);
     z.root = std::clamp (z.root, 0, 127);
     z.chop = z.chop >= 0 && z.chop < 64 ? z.chop : -1;
+    z.pad = z.pad >= 0 && z.pad < 64 ? z.pad : -1;
     z.cents = onGrid (z.cents, -100.0f, 100.0f, 0.0f, kCentSteps);
     z.tracking = onGrid (z.tracking, 0.0f, 2.0f, 1.0f, kUnitSteps);
     z.gainDb = onGrid (z.gainDb, -60.0f, 24.0f, 0.0f, kGainSteps);

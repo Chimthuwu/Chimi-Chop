@@ -682,6 +682,21 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         ChopLink (chop::Sampler& s, const Context& ctx) : sampler (s), context (ctx) {}
         int padOfNote (int note) const override { return context.pads != nullptr ? (int) context.pads->noteToPad[(size_t) note] : -1; }
         void cut() override { sampler.cutSlices(); }
+        void choke (int group, uint64_t trigger) override { sampler.chokeSlices (group, trigger); }
+        bool padMix (int pad, chop::ms::PadMix& m) const override
+        {
+            if (context.pads == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads))
+                return false;
+            const auto& p = context.pads->pads[(size_t) pad];
+            m.gain = juce::Decibels::decibelsToGain (p.gainDb);
+            m.pan = p.pan;
+            m.speed = std::exp2 (p.keyShift / 12.0) * p.speed(); // a sample's own pitch and speed: no stretching here
+            m.filter = p.filter;
+            m.attackMs = p.attackMs;
+            m.releaseMs = p.releaseMs;
+            m.choke = p.choke;
+            return true;
+        }
         bool play (int pad, int note, int channel, const chop::ms::SliceNote& slice) override
         {
             if (context.rendered == nullptr || context.rendered->length() == 0 || context.pads == nullptr || ! context.pads->pads[(size_t) pad].hasCue())
@@ -1093,10 +1108,23 @@ void FlayrChopProcessor::triggerMultiFromUI (int note, int velocity)
         uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { note, juce::jlimit (0, 127, velocity) };
 }
 
+bool FlayrChopProcessor::padPlaysMulti (int pad) const
+{
+    if (multisampler.getEngine() != chop::ms::Engine::Multisampler || ! juce::isPositiveAndBelow (pad, kNumPads))
+        return false;
+    const int note = getPadNote (pad);
+    for (const auto& z : multisampler.getModel().zones)
+        if (z.pad == pad || (z.pad < 0 && note >= z.key.lo && note <= z.key.hi))
+            return true;
+    return false;
+}
+
 void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)
 {
     if (! juce::isPositiveAndBelow (pad, kNumPads))
         return;
+    if (multisampler.getEngine() == chop::ms::Engine::Multisampler) // then a pad is its note
+        return triggerMultiFromUI (getPadNote (pad), on ? 100 : 0);
     const auto scope = uiPadFifo.write (1);
     if (scope.blockSize1 > 0)
         uiPadHits[(size_t) scope.startIndex1] = { pad, on };

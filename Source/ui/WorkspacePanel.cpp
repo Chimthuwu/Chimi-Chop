@@ -55,8 +55,27 @@ void WorkspacePanel::applyVisibility()
     pad.setVisible (tab == Tab::Pad);
     patterns.setVisible (tab == Tab::Pattern);
     dock.setVisible (tab == Tab::Global);
-    global.setVisible (tab == Tab::Global);
+    global.setVisible (tab == Tab::Global && globalPage == nullptr);
+    if (globalPage != nullptr)
+        globalPage->setVisible (tab == Tab::Global);
     stems.setVisible (tab == Tab::Stems);
+}
+
+void WorkspacePanel::setGlobalPage (juce::Component* page)
+{
+    if (page == globalPage)
+        return;
+    if (globalPage != nullptr)
+        removeChildComponent (globalPage);
+    globalPage = page;
+    if (globalPage != nullptr)
+    {
+        addChildComponent (*globalPage);
+        globalPage->sendLookAndFeelChange(); // built before it had a window: take on the editor's look
+    }
+    applyVisibility();
+    resized();
+    repaint();
 }
 
 void WorkspacePanel::refresh()
@@ -109,6 +128,8 @@ void WorkspacePanel::resized()
         const auto side = r.removeFromRight (dockWidth (r.getWidth()));
         r.removeFromRight (sectionSpacing);
         global.setBounds (r);
+        if (globalPage != nullptr)
+            globalPage->setBounds (r);
         dock.setBounds (side); // the compact mixer takes the whole column
     }
     else

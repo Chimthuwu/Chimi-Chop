@@ -46,6 +46,16 @@ struct SliceNote
     uint64_t trigger = 0;                // of the note: slices of one note don't cut each other
 };
 
+// What a pad does to the samples that go through it, besides its effects.
+struct PadMix
+{
+    float gain = 1.0f, pan = 0.0f; // pan -1..1
+    double speed = 1.0;            // its pitch and speed together
+    float filter = 0.0f;           // -1 low pass .. 0 off .. 1 high pass, as the chopper's
+    float attackMs = 0.0f, releaseMs = 0.0f;
+    int choke = 0;                 // 0: none
+};
+
 // amount 0: every hit is as loud; 1: as loud as its velocity.
 inline float velocityGain (float amount, int velocity) { return 1.0f - amount * (1.0f - (float) velocity / 127.0f); }
 
@@ -134,9 +144,26 @@ public:
         return semis != 0.0 ? std::exp2 (semis / 12.0) : 1.0;
     }
 
+    // The pad's filter, the chopper's curve: -1 low pass .. 1 high pass.
+    void setPadFilter (float amount, double rate)
+    {
+        const float a = std::abs (amount);
+        padFiltering = a > 0.02f;
+        padState = {};
+        padHigh = amount > 0.0f;
+        const double hz = padHigh ? 20.0 * std::pow (400.0, a) : 20000.0 * std::pow (1.0 / 250.0, a);
+        padG = (float) std::tan (3.14159265358979 * std::min (hz, rate * 0.45) / rate);
+    }
+
     // Each sample.
     void process (float& l, float& r)
     {
+        if (padFiltering)
+        {
+            const float a1 = 1.0f / (1.0f + padG * (padG + 1.2f)), a2 = padG * a1, a3 = padG * a2;
+            l = tickWith (padState[0], l, a1, a2, a3, 1.2f, padHigh);
+            r = tickWith (padState[1], r, a1, a2, a3, 1.2f, padHigh);
+        }
         if (! filtering)
             return;
         g += step;
@@ -150,6 +177,13 @@ private:
     {
         float a = 0.0f, b = 0.0f;
     };
+    static float tickWith (State& s, float x, float a1, float a2, float a3, float k, bool high)
+    {
+        const float v3 = x - s.b, band = a1 * s.a + a2 * v3, low = s.b + a2 * s.a + a3 * v3;
+        s.a = 2.0f * band - s.a;
+        s.b = 2.0f * low - s.b;
+        return high ? x - k * band - low : low;
+    }
     float tick (State& s, float x, float a1, float a2, float a3) const // state variable, zero-delay feedback
     {
         const float v3 = x - s.b, band = a1 * s.a + a2 * v3, low = s.b + a2 * s.a + a3 * v3;
@@ -161,7 +195,9 @@ private:
     ModEnvelope filterEnvelope, pitchEnvelope;
     std::array<State, 2> state {};
     float g = 0.0f, step = 0.0f, damping = 1.41421356f;
-    bool filtering = false, highPass = false, bent = false;
+    bool filtering = false, highPass = false, bent = false, padFiltering = false, padHigh = false;
+    float padG = 0.0f;
+    std::array<State, 2> padState {};
     double glide = 0.0, glidePerMs = 0.0, bend = 0.0; // semitones
 };
 } // namespace chop::ms

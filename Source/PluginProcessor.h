@@ -11,6 +11,8 @@
 #include "msampler/Player.h"
 #include "ui/Theme.h"
 
+namespace ui { struct PadFace; }
+
 class FlayrChopProcessor : public juce::AudioProcessor,
                            public juce::ChangeBroadcaster,
                            private juce::Timer
@@ -187,8 +189,10 @@ public:
     std::array<std::atomic<bool>, 128> multiKeysDown {};
     const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
     bool multiListView = false; // the multisampler shows rows instead of the map
-    bool multiEnvelopeView = false; // and its envelopes instead of the sample
+    // While the multisampler plays, a pad shows its samples: set by its editor (message thread).
+    std::function<void (int pad, ui::PadFace&, juce::Graphics&)> multiPadFace;
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
+    bool padPlaysMulti (int pad) const;        // the multisampler is on and something of it plays on the pad
 
     // Current audio for exports and drag-out (message thread).
     const chop::Rendered* currentRender() const { return rendered.get(); }

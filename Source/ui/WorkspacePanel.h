@@ -20,6 +20,7 @@ public:
     enum class Tab { Pad, Pattern, Global, Stems };
 
     WorkspacePanel (FlayrChopProcessor&, PadBanks&, PadInspector&, EqEditor&, PatternPanel&, GlobalPanel&, StemMixer&);
+    void setGlobalPage (juce::Component*); // nullptr: the chopper's
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -41,6 +42,7 @@ private:
     PatternPanel& patterns;
     EqEditor& eq;
     GlobalPanel& global;
+    juce::Component* globalPage = nullptr; // in GLOBAL's place, the multisampler's
     StemMixer& stems;
     StemMixer dock;
     std::array<juce::TextButton, 4> tabs;

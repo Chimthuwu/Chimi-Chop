@@ -419,6 +419,21 @@ void parse (const juce::ValueTree& t, Model& m, Engine& engine, juce::StringArra
             }
         }
     }
+    if (t.hasProperty ("pads"))
+    {
+        Reader r (t, "pads", (size_t) kMaxZones, 2);
+        for (size_t i = 0; i < r.count; ++i)
+        {
+            const auto id = r.id();
+            const int pad = r.small();
+            r.record();
+            if (auto* z = find (m.zones, id))
+            {
+                z->pad = pad;
+                sanitise (*z);
+            }
+        }
+    }
     fixNext (m.nextAsset, m.assets);
     fixNext (m.nextZone, m.zones);
     for (int kind = 0; kind < kGroupKinds; ++kind)
@@ -479,6 +494,19 @@ juce::ValueTree encodeState (const Model& m, Engine engine, int quota, int* path
                 plays.num (z.play);
             }
         t.setProperty ("plays", juce::String (plays.text), nullptr);
+    }
+    const auto numPads = std::count_if (m.zones.begin(), m.zones.end(), [] (const Zone& z) { return z.pad >= 0; });
+    if (numPads > 0)
+    {
+        Writer pads ((size_t) numPads);
+        for (const auto& z : m.zones)
+            if (z.pad >= 0)
+            {
+                pads.record();
+                pads.num (z.id);
+                pads.num (z.pad);
+            }
+        t.setProperty ("pads", juce::String (pads.text), nullptr);
     }
     const auto hasLoopExtras = [] (const Zone& z) { return z.pingPong || z.loopFade > 0.0f || z.oneShot; };
     const auto numLoops = std::count_if (m.zones.begin(), m.zones.end(), hasLoopExtras);

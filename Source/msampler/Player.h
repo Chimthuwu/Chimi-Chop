@@ -40,6 +40,8 @@ struct Chops
 {
     virtual ~Chops() = default;
     virtual int padOfNote (int note) const = 0; // or -1
+    virtual bool padMix (int pad, PadMix&) const = 0; // false: no such pad
+    virtual void choke (int group, uint64_t trigger) = 0; // its slices in the group, but those of this note
     // False if there is no such slice: the zone then plays its own copy.
     virtual bool play (int pad, int note, int channel, const SliceNote&) = 0;
     virtual void cut() = 0; // every slice it plays for the multisampler
@@ -148,6 +150,15 @@ public:
         for (int i = 0; i < r.count; ++i)
         {
             const auto& z = *r.items[(size_t) i].zone;
+            // A pad in a choke group silences the others in it, the chopper's slices too.
+            PadMix mix;
+            if (const int pad = padOf (z, note); pad >= 0 && chops != nullptr && chops->padMix (pad, mix) && mix.choke != 0)
+            {
+                for (auto& v : voices)
+                    if (v.active() && v.choke == mix.choke && v.trigger != trigger)
+                        startRelease (v, 4.0f, true);
+                chops->choke (mix.choke, trigger);
+            }
             if (z.chop >= 0 && chops != nullptr
                 && chops->play (z.chop, note, channel, sliceNote (r.items[(size_t) i], note, velocity, trigger)))
                 continue;
@@ -255,6 +266,8 @@ private:
         SelectRange select;
         float base = 1.0f, now = 1.0f, hit = 1.0f; // the other fades, with Select's, and of the velocity
         int mapping = -1;
+        PadMix mix; // of its pad
+        int choke = 0;
         float gainL = 0.0f, gainR = 0.0f, targetL = 0.0f, targetR = 0.0f;
         double level = 0.0, step = 0.0; // of the envelope, and its change per sample
         bool released = false, cut = false, decaying = false;
@@ -284,6 +297,13 @@ private:
         return (z.reverse ? z.end - 1 - at : at - z.start) / length;
     }
 
+    int padOf (const PlayZone& z, int note) const
+    {
+        if (chops == nullptr)
+            return -1;
+        return z.pad >= 0 ? z.pad : chops->padOfNote (z.key.lo == z.key.hi ? note : z.root); // a wide one: the pad on its root
+    }
+
     float glideTo (const PlayZone& z, int note) const { return controls.glideMs > 0.0f && glideFrom >= 0 ? (float) (glideFrom - note) * z.tracking : 0.0f; }
 
     SliceNote sliceNote (const Resolved::Item& item, int note, int velocity, Ledger::Trigger trigger) const
@@ -311,7 +331,8 @@ private:
 
     static void setTarget (Voice& v, const PlayZone& z)
     {
-        const float g = z.audible ? z.gain * v.weight * 1.41421356f : 0.0f, angle = (z.pan + 1.0f) * 0.25f * 3.14159265f;
+        const float g = z.audible ? z.gain * v.weight * v.mix.gain * 1.41421356f : 0.0f;
+        const float angle = (std::clamp (z.pan + v.mix.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * 3.14159265f;
         v.targetL = g * std::cos (angle);
         v.targetR = g * std::sin (angle);
     }
@@ -379,8 +400,12 @@ private:
         v.zone = z.id;
         v.instrument = snapshot->instrument;
         v.channel = channel;
-        v.pad = chops != nullptr && z.key.lo == z.key.hi ? chops->padOfNote (note) : -1;
-        v.speed = z.audio->decoded->rate / rate * std::exp2 (((note - z.root) * (double) z.tracking + z.tune) / 12.0);
+        v.pad = padOf (z, note);
+        if (v.pad < 0 || ! chops->padMix (v.pad, v.mix))
+            v.mix = {};
+        v.choke = v.mix.choke;
+        v.shape.setPadFilter (v.mix.filter, rate);
+        v.speed = z.audio->decoded->rate / rate * std::exp2 (((note - z.root) * (double) z.tracking + z.tune) / 12.0) * v.mix.speed;
         v.hit = velocityGain (controls.velocity, velocity);
         v.weight = item.weight * v.hit;
         v.live = controls.live;
@@ -391,7 +416,7 @@ private:
         setTarget (v, z);
         v.gainL = v.targetL;
         v.gainR = v.targetR;
-        v.step = 1.0 / samples (controls.attackMs);
+        v.step = 1.0 / samples (std::max (controls.attackMs, v.mix.attackMs)); // the pad's own where it is longer
         ++sounding;
     }
 
@@ -412,7 +437,7 @@ private:
     {
         for (auto& v : voices)
             if (v.active() && v.trigger == t && ! v.oneShot)
-                startRelease (v, controls.releaseMs);
+                startRelease (v, std::max (controls.releaseMs, v.mix.releaseMs));
     }
 
     template <typename Stop>

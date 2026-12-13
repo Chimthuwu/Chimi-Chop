@@ -226,6 +226,22 @@ int main (int argc, char** argv)
         settle();
         check (instrument.getModel().zones.size() == 3 && hit (63, 100) > 0.6f && hit (64, 100) < 0.4f && hit (65, 100) > 0.6f,
                "a key of its own inside a zone over the whole keyboard");
+        {
+            // A sample over many keys goes through the pad on its root.
+            int home = -1;
+            for (int pad = 0; pad < chop::kNumPads; ++pad)
+                if (proc.getPadNote (pad) == whole[0].root)
+                    home = pad;
+            const float before = hit (63, 100);
+            auto pad = proc.getPad (home);
+            pad.gainDb = -20.0f;
+            proc.setPad (home, pad);
+            const float after = hit (63, 100);
+            pad.gainDb = 0.0f;
+            proc.setPad (home, pad);
+            std::printf ("wide sample through pad %d: %.3f, at -20 dB %.3f\n", home, before, after);
+            check (home >= 0 && before > 0.3f && after < before * 0.15f && after > before * 0.05f, "a sample over many keys goes through its root's pad");
+        }
         ed->setSize (ed->getConstrainer()->getMinimumWidth(), ed->getConstrainer()->getMinimumHeight());
         writeShot ("-multi-min");
         instrument.setEngine (chop::ms::Engine::Chopper);
@@ -261,7 +277,7 @@ int main (int argc, char** argv)
         proc.setPad (1, quiet);
         const float s1 = hit (padNote, 100), s2 = hit (padNote, 100);
         std::printf ("slice at -20 dB: %.2f %.2f\n", s1, s2);
-        check (juce::jmin (s1, s2) < 0.1f && juce::jmax (s1, s2) > 0.25f, "a pad edit reaches the slice only");
+        check (juce::jmax (s1, s2) < 0.1f && juce::jmin (s1, s2) > 0.005f, "a pad's level is on the slice and on the dropped sample");
         waitFor ([] { return false; }, 0.3);
         check (std::abs (sliceZone().gainDb + 20.0f) < 0.01f, "and shows in the multisampler");
         auto loud = proc.getPad (1);
@@ -822,10 +838,10 @@ int main (int argc, char** argv)
             set ("msCutoff", 900.0f);
             set ("msResonance", 35.0f);
             set ("msFilterEnv", 48.0f);
-            panel.showEnvelopes (true);
+            e->setWorkspaceTab (2); // GLOBAL
             panel.tick();
             writeShot ("-multi-envelopes");
-            panel.showEnvelopes (false);
+            e->setWorkspaceTab (0);
             for (const char* id : { "msDecay", "msSustain", "msRelease", "msCutoff", "msResonance", "msFilterEnv" })
                 proc.apvts.getParameter (id)->setValueNotifyingHost (proc.apvts.getParameter (id)->getDefaultValue());
         }
