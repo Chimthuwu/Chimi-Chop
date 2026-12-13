@@ -1,5 +1,7 @@
 #include "WorkspacePanel.h"
 
+#include "Envelopes.h" // ShapingTabs and, through it, StepSequencer: their heights set the GLOBAL minimum
+
 using namespace chop;
 
 namespace ui
@@ -7,19 +9,22 @@ namespace ui
 namespace
 {
 constexpr int tabHeight = 28, tabSpacing = 7, sectionSpacing = 8;
-constexpr int globalMinHeight = 372;
+// The step row and tabs at their own heights, with the envelopes at their floor: three stacked
+// cards of about 95 px each. Taller windows give the cards the extra height; this floor is what
+// keeps the whole GLOBAL tab inside a 1080p screen once the host's own chrome is counted.
+constexpr int globalMinHeight = StepSequencer::minimumHeight + ShapingTabs::height + 8 + 300;
 
 int inspectorWidth (int width) { return juce::jlimit (330, 478, width * 35 / 100); }
 int dockWidth (int width) { return juce::jlimit (342, 760, width * 44 / 100); }
 } // namespace
 
 WorkspacePanel::WorkspacePanel (FlayrChopProcessor& p, PadBanks& padBanks, PadInspector& padPanel,
-                                EqEditor& eqEditor, PatternPanel& patternPanel, GlobalPanel& globalPanel, StemMixer& stemMixer)
-    : proc (p), banks (padBanks), pad (padPanel), eq (eqEditor), patterns (patternPanel), global (globalPanel), stems (stemMixer),
+                                EqEditor& eqEditor, GlobalPanel& globalPanel, StemMixer& stemMixer)
+    : proc (p), banks (padBanks), pad (padPanel), eq (eqEditor), global (globalPanel), stems (stemMixer),
       dock (p, true)
 {
-    const char* names[] = { "PAD", "PATTERN", "GLOBAL", "STEMS" };
-    for (int i = 0; i < 4; ++i)
+    const char* names[] = { "PAD", "GLOBAL", "STEMS" };
+    for (int i = 0; i < 3; ++i)
     {
         auto& b = tabs[(size_t) i];
         addAndMakeVisible (b);
@@ -32,7 +37,7 @@ WorkspacePanel::WorkspacePanel (FlayrChopProcessor& p, PadBanks& padBanks, PadIn
         };
     }
 
-    for (auto* section : std::initializer_list<juce::Component*> { &banks, &pad, &eq, &patterns, &global, &stems, &dock })
+    for (auto* section : std::initializer_list<juce::Component*> { &banks, &pad, &eq, &global, &stems, &dock })
         addChildComponent (*section);
     setTab (Tab::Pad);
 }
@@ -50,15 +55,28 @@ void WorkspacePanel::setTab (Tab t)
 void WorkspacePanel::applyVisibility()
 {
     // While a pad's FX are open, its parametric EQ takes the place of the pad grid.
-    banks.setVisible (tab == Tab::Pad && ! fxOpen());
+    banks.setVisible (tab == Tab::Pad && ! fxOpen() && ! envOpen());
+    if (padEnvPage != nullptr)
+        padEnvPage->setVisible (tab == Tab::Pad && envOpen());
     eq.setVisible (tab == Tab::Pad && fxOpen());
     pad.setVisible (tab == Tab::Pad);
-    patterns.setVisible (tab == Tab::Pattern);
-    dock.setVisible (tab == Tab::Global);
-    global.setVisible (tab == Tab::Global && globalPage == nullptr);
+    dock.setVisible (tab == Tab::Global && globalPage == nullptr);
+    global.setVisible (tab == Tab::Global);
     if (globalPage != nullptr)
         globalPage->setVisible (tab == Tab::Global);
     stems.setVisible (tab == Tab::Stems);
+}
+
+void WorkspacePanel::setPadEnvelopePage (juce::Component* page)
+{
+    padEnvPage = page;
+    if (page != nullptr)
+    {
+        addChildComponent (*page);
+        page->sendLookAndFeelChange();
+    }
+    applyVisibility();
+    resized();
 }
 
 void WorkspacePanel::setGlobalPage (juce::Component* page)
@@ -81,7 +99,7 @@ void WorkspacePanel::setGlobalPage (juce::Component* page)
 void WorkspacePanel::refresh()
 {
     const int n = proc.numStems();
-    tabs[3].setButtonText (n > 0 ? "STEMS " + juce::String (n) : juce::String ("STEMS"));
+    tabs[(size_t) Tab::Stems].setButtonText (n > 0 ? "STEMS " + juce::String (n) : juce::String ("STEMS"));
     dock.refresh();
     resized();
 }
@@ -95,8 +113,6 @@ int WorkspacePanel::minimumHeightForWidth (int width) const
         return header + juce::jmax (PadInspector::minimumHeightForWidth (side),
                                     banks.minimumHeightForWidth (width - side - sectionSpacing));
     }
-    if (tab == Tab::Pattern)
-        return header + PatternPanel::minimumHeight();
     if (tab == Tab::Global)
         return header + juce::jmax (globalMinHeight, dock.preferredHeight (dockWidth (width)));
     return header + stems.preferredHeight (width);
@@ -120,17 +136,23 @@ void WorkspacePanel::resized()
         r.removeFromRight (sectionSpacing);
         banks.setBounds (r);
         eq.setBounds (r);
+        if (padEnvPage != nullptr)
+            padEnvPage->setBounds (r);
     }
-    else if (tab == Tab::Pattern)
-        patterns.setBounds (r);
     else if (tab == Tab::Global)
     {
         const auto side = r.removeFromRight (dockWidth (r.getWidth()));
         r.removeFromRight (sectionSpacing);
-        global.setBounds (r);
-        if (globalPage != nullptr)
+        if (globalPage != nullptr) // the step row and envelopes, with the rest of the globals beside them
+        {
             globalPage->setBounds (r);
-        dock.setBounds (side); // the compact mixer takes the whole column
+            global.setBounds (side);
+        }
+        else
+        {
+            global.setBounds (r);
+            dock.setBounds (side); // the compact mixer takes the whole column
+        }
     }
     else
         stems.setBounds (r);

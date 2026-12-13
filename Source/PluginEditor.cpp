@@ -5,9 +5,9 @@ using namespace chop;
 namespace
 {
 constexpr int minimumEditorWidth = 1040;
-constexpr int minimumWaveformHeight = 156;
+constexpr int minimumWaveformHeight = 128; // the waveform shrinks first: the controls below it never clip
 // Maximum space used by the margins, transport, analysis, waveform toolbar and overview.
-constexpr int editorHeaderAndOverview = ui::TransportBar::barHeight + 196;
+constexpr int editorHeaderAndOverview = ui::TransportBar::barHeight + 186;
 constexpr int multiHeaderHeight = ui::TransportBar::barHeight + 38; // the bar, the gaps and the margins
 
 // Drops can carry several items (some hosts add companion files); the first audio file wins. Text
@@ -245,14 +245,17 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     inspector.onChanged = [this] { refreshAll(); };
     global.onChanged = [this] { refreshAll(); };
     global.onRunChop = [this] { runChop(); };
-    patternPanel.onChanged = [this] { refreshAll(); };
     inspector.onFxModeChanged = [this] { workspace.setTab (workspace.getTab()); };
-    patternPanel.onDragOut = [this] { dragPattern(); };
+    globalShaping.onChanged = [this] { refreshAll(); };
+    globalShaping.onDragOut = [this] { dragSequence(); };
     stems.onHeightChanged = [this] { resized(); };
 
     // The right-hand workspace hosts the three contextual sections; the editor only switches tabs.
     addAndMakeVisible (workspace);
     workspace.onTabChanged = [this] { refreshAll(); };
+    workspace.setGlobalPage (&globalShaping); // one instrument: its envelopes, LFO and random, in either view
+    workspace.setPadEnvelopePage (&padEnvelopes);
+    padEnvelopes.onChanged = [this] { inspector.refresh(); };
 
     addAndMakeVisible (waveTools);
     addChildComponent (trackTabs);
@@ -332,7 +335,7 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
         constexpr int defaultWidth = 1240;
         const int needed = editorHeaderAndOverview + minimumWaveformHeight
                            + workspace.minimumHeightForWidth (defaultWidth - 28);
-        setSize (defaultWidth, juce::jmax (860, needed));
+        setSize (defaultWidth, juce::jmax (890, needed));
     }
     refreshAll();
     wave.resetView();
@@ -424,7 +427,7 @@ void FlayrChopEditor::refreshAll()
     inspector.setRangeAvailable (wave.hasRange());
     inspector.refresh();
     global.refresh();
-    patternPanel.refresh();
+    globalShaping.refresh();
 
     if (proc.hasSample())
     {
@@ -521,7 +524,6 @@ void FlayrChopEditor::syncEngine()
     }
     multiOpen = wanted;
     multi.setActive (multiOpen);
-    workspace.setGlobalPage (multiOpen ? &multi.envelopePage() : nullptr);
     transport.setMulti (multiOpen);
     workspace.setTab (ui::WorkspacePanel::Tab::Pad);
     // It needs more height than the chopper: grow the window if the screen has room.
@@ -582,8 +584,7 @@ void FlayrChopEditor::timerCallback()
 
     transport.refresh();
     analysis.updateDynamic();
-    if (patternPanel.isShowing())
-        patternPanel.tick();
+    globalShaping.tick();
 
     // Structural changes (a load finishing, stems arriving, background work starting) do a full
     // refresh; ordinary playback ticks do not.
@@ -641,7 +642,7 @@ void FlayrChopEditor::resized()
 
     // Header: identity and source on the left, transport in the middle, actions on the right.
     transport.setBounds (r.removeFromTop (ui::TransportBar::barHeight));
-    r.removeFromTop (compact ? 8 : 10);
+    r.removeFromTop (8);
 
     // The multisampler takes the place of the track and its waveform; the pads and tabs stay.
     multi.setVisible (multiOpen);
@@ -658,8 +659,8 @@ void FlayrChopEditor::resized()
     }
 
     // Musical context, in its own readable band.
-    analysis.setBounds (r.removeFromTop (compact ? 62 : 70));
-    r.removeFromTop (compact ? 8 : 10);
+    analysis.setBounds (r.removeFromTop (compact ? 62 : 64));
+    r.removeFromTop (8);
 
     const int workspaceGap = compact ? 8 : 10;
     const int toolsHeight = compact ? 30 : 34;
@@ -742,10 +743,10 @@ void FlayrChopEditor::deleteSelection()
     refreshAll();
 }
 
-juce::File FlayrChopEditor::patternsFolder()
+juce::File FlayrChopEditor::sequencesFolder()
 {
     // Permanent, like the slices: a DAW keeps referencing a dropped file where it was dropped from.
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Patterns");
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Sequences");
 }
 
 juce::File FlayrChopEditor::slicesFolder()
@@ -754,9 +755,9 @@ juce::File FlayrChopEditor::slicesFolder()
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Slices");
 }
 
-void FlayrChopEditor::dragPattern()
+void FlayrChopEditor::dragSequence()
 {
-    const auto file = proc.exportPatternMidi (patternsFolder());
+    const auto file = proc.exportSequenceMidi (sequencesFolder());
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
 }

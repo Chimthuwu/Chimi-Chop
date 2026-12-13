@@ -49,7 +49,7 @@ public:
     void setMulti (bool); // which engine's controls to show
     void updatePosition (double seconds, double length);
     void setYouTubeOpen (bool open);
-    static constexpr int barHeight = 80;
+    static constexpr int barHeight = 68; // shallow: the rows below it need the height on a 1080p screen
 
     std::function<void()> onLoad, onExport, onKit, onPlayToggle, onCancel, onAppearance, onUndo, onRedo, onYouTube;
     std::function<void (bool)> onEngine; // true: the multisampler

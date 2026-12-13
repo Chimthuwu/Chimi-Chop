@@ -1,0 +1,447 @@
+#include "StepSequencer.h"
+
+#include <cmath>
+
+using namespace chop;
+
+namespace ui
+{
+namespace
+{
+constexpr int headerHeight = 26, editorHeight = 26, rowGap = 4;
+} // namespace
+
+//==============================================================================
+class StepSequencer::DragChip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit DragChip (FlayrChopProcessor& p) : proc (p)
+    {
+        setTitle ("Drag the sequence into your piano roll");
+        setTooltip ("Drag this into your DAW's piano roll or a MIDI track: the steps as MIDI notes on the pads' keys");
+        setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    }
+
+    std::function<void()> onDrag;
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& theme = proc.theme;
+        const bool ready = proc.getSequence().used();
+        const auto b = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (theme.panel().brighter (ready && isMouseOver() ? 0.10f : 0.05f));
+        g.fillRoundedRectangle (b, 7.0f);
+        // A dashed outline reads as "pick this up".
+        juce::Path outline;
+        outline.addRoundedRectangle (b.reduced (0.5f), 7.0f);
+        juce::Path dashed;
+        const float dashes[] = { 4.0f, 3.0f };
+        juce::PathStrokeType (1.2f).createDashedStroke (dashed, outline, dashes, 2);
+        g.setColour (ready ? theme.accent().withAlpha (0.8f) : theme.border());
+        g.fillPath (dashed);
+
+        g.setColour (ready ? text : dim);
+        g.setFont (font (textBody, true));
+        auto r = getLocalBounds().reduced (10, 6);
+        g.drawText ("DRAG MIDI", r.removeFromTop (r.getHeight() / 2 + 4), juce::Justification::centredBottom, false);
+        g.setColour (dim);
+        g.setFont (font (textMeta));
+        g.drawText (ready ? "into the piano roll" : "no steps yet", r, juce::Justification::centredTop, false);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! dragging && e.getDistanceFromDragStart() > 5 && proc.getSequence().used())
+        {
+            dragging = true;
+            if (onDrag)
+                onDrag();
+        }
+    }
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+private:
+    FlayrChopProcessor& proc;
+    bool dragging = false;
+};
+
+//==============================================================================
+StepSequencer::StepSequencer (FlayrChopProcessor& p) : proc (p)
+{
+    setTitle ("Step sequencer");
+
+    addAndMakeVisible (runBtn);
+    runBtn.getProperties().set ("primary", true);
+    runBtn.setClickingTogglesState (false);
+    runBtn.setTooltip ("Start or stop the row. It follows the host tempo and position when the host is playing.");
+    runBtn.onClick = [this] {
+        proc.setSequenceRunning (! proc.isSequenceRunning());
+        refresh();
+        if (onChanged) onChanged();
+    };
+
+    addAndMakeVisible (preset);
+    preset.setTooltip ("A built-in rhythm to fill the row with, or the row as you have edited it");
+    preset.onChange = [this] {
+        if (updating)
+            return;
+        const int n = (int) builtInPatterns().size();
+        const int id = preset.getSelectedId();
+        if (id >= 1 && id <= n)
+            proc.applySequencePreset (id - 1);
+        updatePresetBox();
+        refreshEditors();
+        repaint();
+        if (onChanged) onChanged();
+    };
+
+    for (auto* l : { &rateLabel, &gateLabel, &stepLabel, &padCaption, &noteCaption, &velCaption, &lenCaption })
+    {
+        addAndMakeVisible (*l);
+        l->setFont (font (textSmall, true));
+        l->setColour (juce::Label::textColourId, dim);
+    }
+    rateLabel.setText ("RATE", juce::dontSendNotification);
+    gateLabel.setText ("GATE", juce::dontSendNotification);
+    padCaption.setText ("PAD", juce::dontSendNotification);
+    noteCaption.setText ("NOTE", juce::dontSendNotification);
+    velCaption.setText ("VEL", juce::dontSendNotification);
+    lenCaption.setText ("LENGTH", juce::dontSendNotification);
+    stepLabel.setFont (font (textSmall, true));
+    stepLabel.setColour (juce::Label::textColourId, textMid);
+
+    addAndMakeVisible (rate);
+    for (int i = 0; i < (int) patternRates().size(); ++i)
+        rate.addItem (patternRates()[(size_t) i].name, i + 1);
+    rate.setSelectedId (proc.getSequenceRate() + 1, juce::dontSendNotification);
+    rate.setTooltip ("Step length");
+    rate.onChange = [this] { proc.setSequenceRate (rate.getSelectedId() - 1); };
+
+    addAndMakeVisible (gate);
+    gate.setRange (10.0, 100.0, 1.0);
+    gate.setValue (proc.getSequenceGate() * 100.0, juce::dontSendNotification);
+    gate.setTextValueSuffix (" %");
+    gate.setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 20);
+    gate.setDoubleClickReturnValue (true, 80.0);
+    gate.setTooltip ("How much of each step a note is held");
+    gate.onValueChange = [this] { proc.setSequenceGate ((float) gate.getValue() / 100.0f); };
+
+    addAndMakeVisible (padBox);
+    padBox.setTooltip ("Which pad this step plays, or NOTE for a MIDI note (the multisampler's key)");
+    padBox.onChange = [this] {
+        if (updating)
+            return;
+        editSelected ([this] (Step& st) {
+            const int id = padBox.getSelectedId();
+            if (id <= 1)
+            {
+                st.pad = -1;
+                if (st.note < 0)
+                    st.note = 60;
+            }
+            else
+                st.pad = (int8_t) (id - 2);
+            if (st.velocity == 0)
+                st.velocity = 100;
+        });
+    };
+
+    addAndMakeVisible (noteBox);
+    noteBox.setTooltip ("The note this step plays when it plays no pad");
+    for (int n = 0; n < 128; ++n)
+        noteBox.addItem (noteName (n), n + 1);
+    noteBox.onChange = [this] {
+        if (updating)
+            return;
+        editSelected ([this] (Step& st) {
+            st.pad = -1;
+            st.note = (int8_t) juce::jlimit (0, 127, noteBox.getSelectedId() - 1);
+            if (st.velocity == 0)
+                st.velocity = 100;
+        });
+    };
+
+    addAndMakeVisible (velocity);
+    velocity.setRange (1.0, 127.0, 1.0);
+    velocity.setValue (100.0, juce::dontSendNotification);
+    velocity.setTextBoxStyle (juce::Slider::TextBoxRight, false, 40, 20);
+    velocity.setDoubleClickReturnValue (true, 100.0);
+    velocity.setTooltip ("How loud this step is");
+    velocity.onValueChange = [this] {
+        if (updating)
+            return;
+        editSelected ([this] (Step& st) { st.velocity = (uint8_t) juce::jlimit (1, 127, (int) velocity.getValue()); });
+    };
+
+    addAndMakeVisible (lengthBox);
+    for (int i = 1; i <= Step::maxLength; ++i)
+        lengthBox.addItem (i == 1 ? "1 step" : juce::String (i) + " steps", i);
+    lengthBox.setTooltip ("How many steps this one is held for");
+    lengthBox.onChange = [this] {
+        if (updating)
+            return;
+        editSelected ([this] (Step& st) {
+            st.length = (uint8_t) juce::jlimit (1, Step::maxLength, lengthBox.getSelectedId());
+            if (st.velocity == 0)
+                st.velocity = 100;
+        });
+    };
+
+    chip = std::make_unique<DragChip> (proc);
+    chip->onDrag = [this] { if (onDragOut) onDragOut(); };
+    addAndMakeVisible (*chip);
+
+    refresh();
+}
+
+StepSequencer::~StepSequencer() = default;
+
+void StepSequencer::refresh()
+{
+    proc.refreshSequencePads();
+    const bool running = proc.isSequenceRunning();
+    runBtn.setToggleState (running, juce::dontSendNotification);
+    runBtn.setButtonText (running ? "STOP" : "START");
+    rate.setSelectedId (proc.getSequenceRate() + 1, juce::dontSendNotification);
+    gate.setValue (proc.getSequenceGate() * 100.0, juce::dontSendNotification);
+    updatePresetBox();
+    refreshEditors();
+    chip->repaint();
+    repaint();
+}
+
+void StepSequencer::updatePresetBox()
+{
+    const int n = (int) builtInPatterns().size();
+    if (preset.getNumItems() != n + 1)
+    {
+        preset.clear (juce::dontSendNotification);
+        for (int i = 0; i < n; ++i)
+            preset.addItem (builtInPatterns()[(size_t) i].name, i + 1);
+        preset.addItem ("CUSTOM", n + 1);
+    }
+    const int p = proc.getSequencePreset();
+    preset.setSelectedId (p >= 0 && p < n ? p + 1 : n + 1, juce::dontSendNotification);
+}
+
+void StepSequencer::refreshEditors()
+{
+    const auto st = proc.getStep (selected);
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    stepLabel.setText ("STEP " + juce::String (selected + 1), juce::dontSendNotification);
+    rebuildPadCombo();
+    noteBox.setSelectedId (juce::jlimit (0, 127, st.pad >= 0 ? proc.getPadNote (st.pad) : (int) st.note) + 1,
+                           juce::dontSendNotification);
+    noteBox.setEnabled (st.pad < 0);
+    velocity.setValue (st.velocity > 0 ? st.velocity : 100, juce::dontSendNotification);
+    velocity.setEnabled (st.plays());
+    lengthBox.setSelectedId (juce::jlimit (1, Step::maxLength, (int) st.length), juce::dontSendNotification);
+    lengthBox.setEnabled (st.plays());
+}
+
+void StepSequencer::rebuildPadCombo()
+{
+    const auto st = proc.getStep (selected);
+    padBox.clear (juce::dontSendNotification);
+    padBox.addItem ("NOTE", 1);
+    for (int p = 0; p < kNumPads; ++p)
+        if (proc.getPad (p).hasCue() || p == st.pad)
+            padBox.addItem (padLabel (p), p + 2);
+    padBox.setSelectedId (st.pad >= 0 ? st.pad + 2 : 1, juce::dontSendNotification);
+}
+
+void StepSequencer::select (int index)
+{
+    selected = juce::jlimit (0, Sequence::numSteps - 1, index);
+    refreshEditors();
+    repaint();
+}
+
+void StepSequencer::edit (const Step& st)
+{
+    proc.setStep (selected, st);
+    updatePresetBox();
+    refreshEditors();
+    repaint();
+    if (onChanged) onChanged();
+}
+
+void StepSequencer::editSelected (std::function<void (Step&)> change)
+{
+    auto st = proc.getStep (selected);
+    change (st);
+    edit (st);
+}
+
+int StepSequencer::cellAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < Sequence::numSteps; ++i)
+        if (cells[(size_t) i].contains (p))
+            return i;
+    return -1;
+}
+
+void StepSequencer::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = cellAt (e.getPosition());
+    if (i < 0)
+        return;
+    select (i);
+    pressed = i;
+    auto st = proc.getStep (i);
+    wasPlaying = st.plays();
+    if (! wasPlaying)
+    {
+        // A rest starts playing what the editors show: the selected pad, the first pad with a cue,
+        // or C3 for the multisampler.
+        if (st.pad < 0 && st.note < 0)
+        {
+            if (juce::isPositiveAndBelow (proc.selectedPad, kNumPads) && proc.getPad (proc.selectedPad).hasCue())
+                st.pad = (int8_t) proc.selectedPad;
+            else
+            {
+                const auto pads = proc.getSequencePads();
+                st.pad = pads.empty() ? -1 : (int8_t) pads.front();
+                if (st.pad < 0)
+                    st.note = 60;
+            }
+        }
+        st.velocity = 100;
+        st.length = (uint8_t) juce::jlimit (1, Step::maxLength, (int) st.length);
+        edit (st);
+    }
+}
+
+void StepSequencer::mouseDrag (const juce::MouseEvent& e)
+{
+    if (pressed < 0 || e.getDistanceFromDragStart() < 2)
+        return;
+    const auto cell = cells[(size_t) pressed];
+    if (cell.getHeight() <= 0)
+        return;
+    auto st = proc.getStep (pressed);
+    if (! st.plays())
+    {
+        st.velocity = 100;
+        if (st.pad < 0 && st.note < 0)
+            st.note = 60;
+    }
+    const float fraction = 1.0f - (float) (e.position.y - cell.getY()) / (float) cell.getHeight();
+    st.velocity = (uint8_t) juce::jlimit (1, 127, (int) std::lround (127.0 * fraction));
+    edit (st);
+}
+
+void StepSequencer::mouseUp (const juce::MouseEvent& e)
+{
+    if (pressed >= 0 && ! e.mouseWasDraggedSinceMouseDown() && wasPlaying)
+    {
+        auto st = proc.getStep (pressed);
+        st.velocity = 0;
+        edit (st);
+    }
+    pressed = -1;
+}
+
+void StepSequencer::tick()
+{
+    const int step = proc.isSequenceRunning() ? proc.getSequenceStep() : -1;
+    if (step != lastStep)
+    {
+        lastStep = step;
+        repaint (stepArea);
+    }
+}
+
+void StepSequencer::resized()
+{
+    auto r = getLocalBounds().reduced (10, 6);
+
+    // At the narrowest window the GLOBAL column is only ~560 px: give the preset and the step
+    // editors room by taking it from the gate slider, the drag chip and the wide editors.
+    const bool narrow = r.getWidth() < 620;
+
+    auto head = r.removeFromTop (headerHeight);
+    runBtn.setBounds (head.removeFromLeft (72).reduced (0, 1));
+    head.removeFromLeft (8);
+    chip->setBounds (head.removeFromRight (narrow ? 88 : 116).reduced (0, 1));
+    head.removeFromRight (narrow ? 6 : 10);
+    gate.setBounds (head.removeFromRight (narrow ? 100 : 132));
+    gateLabel.setBounds (head.removeFromRight (36));
+    head.removeFromRight (6);
+    rate.setBounds (head.removeFromRight (narrow ? 70 : 82));
+    rateLabel.setBounds (head.removeFromRight (36));
+    head.removeFromRight (6);
+    preset.setBounds (head);
+
+    r.removeFromTop (rowGap);
+    auto row = r.removeFromBottom (editorHeight);
+    const int gapW = narrow ? 4 : 6;
+    stepLabel.setBounds (row.removeFromLeft (48));
+    padCaption.setBounds (row.removeFromLeft (28));
+    padBox.setBounds (row.removeFromLeft (narrow ? 80 : 92).reduced (0, 2));
+    row.removeFromLeft (gapW);
+    noteCaption.setBounds (row.removeFromLeft (36));
+    noteBox.setBounds (row.removeFromLeft (narrow ? 80 : 92).reduced (0, 2));
+    row.removeFromLeft (gapW);
+    velCaption.setBounds (row.removeFromLeft (28));
+    velocity.setBounds (row.removeFromLeft (narrow ? 92 : 116).reduced (0, 2));
+    row.removeFromLeft (gapW);
+    lenCaption.setBounds (row.removeFromLeft (44));
+    lengthBox.setBounds (row.removeFromLeft (narrow ? 76 : 84).reduced (0, 2));
+
+    r.removeFromBottom (rowGap);
+    stepArea = r;
+
+    // Sixteen cells, sharing the width and separated by a hairline: steps 1, 5, 9 and 13 heavier.
+    const float w = (float) stepArea.getWidth() / (float) Sequence::numSteps;
+    for (int i = 0; i < Sequence::numSteps; ++i)
+        cells[(size_t) i] = juce::Rectangle<int> (stepArea.getX() + (int) std::floor (w * i), stepArea.getY(),
+                                                  (int) std::floor (w * (i + 1)) - (int) std::floor (w * i), stepArea.getHeight())
+                                .reduced (1, 0);
+}
+
+void StepSequencer::paint (juce::Graphics& g)
+{
+    drawPanel (g, getLocalBounds(), cardRadius, false, &proc.theme);
+    const auto& theme = proc.theme;
+    const int active = proc.isSequenceRunning() ? proc.getSequenceStep() : -1;
+
+    for (int s = 0; s < Sequence::numSteps; ++s)
+    {
+        const auto st = proc.getStep (s);
+        const bool plays = st.plays();
+        const auto b = cells[(size_t) s].toFloat().reduced (1.0f, 1.0f);
+        if (b.isEmpty())
+            continue;
+
+        if (plays)
+        {
+            g.setColour (s == active ? theme.accent().withAlpha (0.22f) : surfaceSunken.brighter (0.06f));
+            g.fillRoundedRectangle (b, 4.0f);
+            const float h = b.getHeight() * (0.25f + 0.75f * (float) st.velocity / 127.0f);
+            g.setColour (s == active ? theme.accent().withAlpha (0.55f) : theme.accent().withAlpha (0.28f));
+            g.fillRoundedRectangle (b.withTop (b.getBottom() - h).reduced (1.0f), 3.0f);
+        }
+        else
+        {
+            g.setColour (surfaceSunken);
+            g.fillRoundedRectangle (b, 4.0f);
+        }
+
+        g.setColour (s == selected ? theme.accent() : (s % 4 == 0 ? theme.border() : theme.borderSoft()));
+        g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, s == selected ? 2.0f : 1.0f);
+
+        auto inner = b.reduced (4.0f, 2.0f);
+        g.setColour (dim.withAlpha (0.75f));
+        g.setFont (font (textMicro - 0.5f, true));
+        g.drawText (juce::String (s + 1), inner.removeFromTop (10.0f), juce::Justification::topLeft, false);
+
+        g.setColour (plays ? text : dim);
+        g.setFont (font (plays ? 11.0f : 9.5f, plays));
+        const juce::String name = st.pad >= 0 ? padLabel (st.pad) : noteName (juce::jlimit (0, 127, (int) st.note));
+        g.drawText (plays ? name : juce::String ("+"), inner, juce::Justification::centred, true);
+    }
+}
+} // namespace ui

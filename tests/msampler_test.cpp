@@ -1012,7 +1012,7 @@ void fullProject()
         pad.gainDb = -3.1234567f;
         pad.pan = 0.1234567f;
         pad.filter = -0.1234567f;
-        pad.attackMs = 12.345678f;
+        pad.ownEnv = true; pad.env.amp.attackMs = 12.345678f;
         pad.choke = 3;
         for (auto& f : pad.fx.eqFreq)
             f = 1234.5678f;
@@ -1152,10 +1152,10 @@ void routing()
     // The chopper's volume, filter and OTT aren't the multisampler's, nor the other way round.
     const auto set = [&] (const char* id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
     const float level = h.run (20);
-    for (const auto& [id, v] : { std::pair ("volume", -48.0f), { "filter", -100.0f }, { "ott", 100.0f }, { "attack", 1000.0f } })
+    for (const auto& [id, v] : { std::pair ("volume", -48.0f), { "filter", -100.0f }, { "ott", 100.0f }, { "msAttack", 1000.0f } })
         set (id, v);
     CHECK (std::abs (h.run (100) - level) < 0.001f, "the chopper's controls change the multisampler: %f to %f", level, h.run (1));
-    for (const auto& [id, v] : { std::pair ("volume", 0.0f), { "filter", 0.0f }, { "ott", 0.0f }, { "attack", 0.0f } })
+    for (const auto& [id, v] : { std::pair ("volume", 0.0f), { "filter", 0.0f }, { "ott", 0.0f }, { "msAttack", 1.0f } })
         set (id, v);
     set ("msGain", -6.0f);
     CHECK (std::abs (h.run (100) / level - 0.5012f) < 0.002f, "its own volume: %f", h.run (1) / level);

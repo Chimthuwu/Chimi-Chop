@@ -6,12 +6,12 @@
 #include <numeric>
 #include <vector>
 
-// Built-in rhythmic patterns that play the pads. A pattern is a loop of 16th-note steps, each with
-// events. An event either names a pad slot outright (drum patterns: 0 = first source pad, 1 =
-// second, ...) or lets the pattern's motion pick one (arpeggios: up, down, up-down, random).
-// "Slots" are resolved against whatever pads the player chose, so the same pattern works for any
-// number of pads. Everything here is stateless (a step number in, notes out), which is what lets
-// the audio thread follow the host's song position exactly and the exporter write the same notes.
+// Built-in rhythms, now the sequencer's presets. A pattern is a loop of 16th-note steps, each with
+// events, and every preset here has at most one event a step (the row plays one hit a step). An
+// event either names a pad slot outright or lets the pattern's motion pick one (up, down, up-down,
+// random). "Slots" are resolved against whatever pads the player chose when the preset is applied,
+// so the same preset works for any number of pads. Everything here is stateless (a step number in,
+// notes out).
 namespace chop
 {
 enum class Motion : uint8_t { Up, Down, UpDown, Random, Fixed };
@@ -92,18 +92,6 @@ inline int eventSlot (const Pattern& p, const PatternEvent& e, int64_t absoluteS
     return motionSlot (p.motion, loop * p.motionCount + e.motionIndex, n);
 }
 
-// How many loops it takes for the motion to come back to where it started (so an exported clip
-// repeats seamlessly): 1 when the pattern doesn't depend on the number of pads.
-inline int seamlessLoops (const Pattern& p, int n)
-{
-    if (p.motionCount == 0 || n <= 1 || p.motion == Motion::Fixed || p.motion == Motion::Random)
-        return 1;
-    const int period = p.motion == Motion::UpDown ? 2 * n - 2 : n;
-    const int per = p.motionCount % period;
-    const int loops = period / std::gcd (period, per == 0 ? period : per);
-    return std::max (1, std::min (loops, 8));
-}
-
 struct PatternRate
 {
     const char* name;
@@ -152,30 +140,6 @@ inline const std::vector<Pattern>& builtInPatterns()
           for (int s : { 0, 3, 6, 8, 11, 14 }) p.add (s, -1, s == 0 ? 112 : 96, 1.4f); }
         { auto& p = make ("Stutter", "ARP", Motion::Fixed);
           for (int s = 0; s < 16; ++s) p.add (s, -1, s % 4 == 0 ? 118 : 70 + (s % 3) * 8, 0.6f); }
-
-        // ---- drum patterns: slot 0 = kick, 1 = snare, 2 = hat (pads taken in order, wrapping)
-        { auto& p = make ("Four on Floor", "DRUMS", Motion::Fixed);
-          for (int s = 0; s < 16; s += 4) p.add (s, 0, 118);
-          for (int s = 4; s < 16; s += 8) p.add (s, 1, 100);
-          for (int s = 2; s < 16; s += 4) p.add (s, 2, 84, 0.8f); }
-        { auto& p = make ("Boom Bap", "DRUMS", Motion::Fixed);
-          for (int s : { 0, 7, 10 }) p.add (s, 0, s == 0 ? 120 : 98);
-          for (int s : { 4, 12 }) p.add (s, 1, 112);
-          for (int s = 0; s < 16; s += 2) p.add (s, 2, s % 4 == 0 ? 90 : 72, 0.8f); }
-        { auto& p = make ("Half-Time", "DRUMS", Motion::Fixed);
-          p.add (0, 0, 120); p.add (10, 0, 100); p.add (8, 1, 114);
-          for (int s = 0; s < 16; s += 2) p.add (s, 2, s % 4 == 0 ? 90 : 70, 0.8f); }
-        { auto& p = make ("Breakbeat", "DRUMS", Motion::Fixed);
-          for (int s : { 0, 6, 9 }) p.add (s, 0, 112);
-          for (int s : { 4, 12, 15 }) p.add (s, 1, s == 15 ? 76 : 110);
-          for (int s = 0; s < 16; s += 2) p.add (s, 2, 80, 0.8f); }
-        { auto& p = make ("Trap Hats", "DRUMS", Motion::Fixed);
-          p.add (0, 0, 120); p.add (7, 0, 100); p.add (10, 0, 108); p.add (8, 1, 116);
-          for (int s = 0; s < 16; ++s) p.add (s, 2, (s >= 12 ? 66 + (s - 12) * 10 : 70 + (s % 2) * 16), s >= 12 ? 0.5f : 0.7f); }
-        { auto& p = make ("Shuffle Skip", "DRUMS", Motion::Up);
-          for (int s : { 0, 3, 8, 11 }) p.add (s, 0, 112);
-          for (int s : { 4, 12 }) p.add (s, 1, 108);
-          for (int s : { 2, 6, 10, 14 }) p.add (s, -1, 90, 1.2f); }
 
         for (auto& p : v)
             p.finish();

@@ -307,7 +307,8 @@ static void testReverseBoundaries()
             break;
         }
     sampler.noteOff (kFirstPadNote);
-    sampler.render (left, right, 512, c);
+    for (int b = 0; b < 8; ++b) // it loops on through the instrument's release
+        sampler.render (left, right, 512, c);
     CHECK (sampler.activeVoices() == 0, "reverse loop releases");
 }
 
@@ -323,7 +324,7 @@ static void testNoteIdentityAndSustain()
     PadTable t;
     t.pads[0].cue = 0.0;
     t.pads[0].mode = PadMode::Gate; // so a note-off releases it
-    t.pads[0].releaseMs = 1.0f;
+    t.pads[0].ownEnv = true; t.pads[0].env.amp.releaseMs = 1.0f;
     resolveEnds (t, 2.0);
 
     Sampler smp;

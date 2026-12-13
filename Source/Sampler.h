@@ -58,8 +58,9 @@ struct Pad
     float stretch = 0.0f;   // per-pad length change in percent (-75 .. +300)
     bool repitch = false; // vary the playback rate instead of stretching the slice
     float filter = 0.0f;    // per-pad filter: -1 low-pass .. 0 off .. +1 high-pass
-    float attackMs = 1.0f;
-    float releaseMs = 40.0f;
+    bool ownEnv = false;    // its own amp, filter and pitch envelopes; otherwise the instrument's
+    ms::Shape env;          // those, while ownEnv
+    ms::Mods mods;          // its own LFO and random, on top of the instrument's
     PadMode mode = PadMode::Gate; // pads play while held (and fade on release) unless set otherwise
     bool reverse = false;
     int choke = 0;          // 0 = none, otherwise pads in the same group cut each other
@@ -244,8 +245,7 @@ struct Globals
     float gain = 1.0f;
     float filter = 0.0f;      // -1 low-pass .. 0 off .. +1 high-pass
     float velocity = 0.5f;    // velocity sensitivity 0..1
-    float attackMs = 0.0f;    // added to every pad's attack
-    float releaseMs = 0.0f;   // added to every pad's release
+    ms::Shape shape;          // the envelopes and filter every voice goes through (for renders away from the audio thread)
     float ott = 0.0f;         // OTT-style multiband compression amount 0..1 (0 = off)
     bool mono = true;         // one pad at a time
     bool keysMode = false;
@@ -503,14 +503,13 @@ public:
         const float pan = std::clamp (p.pan, -1.0f, 1.0f);
         v.gainL = g * std::cos ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
         v.gainR = g * std::sin ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
-        v.attackStep = 1.0f / std::max (1.0f, (p.attackMs + c.g.attackMs) * 0.001f * (float) sr);
-        v.releaseSamples = std::max (1.0f, (p.releaseMs + c.g.releaseMs) * 0.001f * (float) sr);
-        if (slice != nullptr) // the pad's own times where they are longer
-        {
-            v.shaped = true;
-            v.attackStep = 1.0f / std::max (1.0f, std::max (p.attackMs, shape.amp.attackMs) * 0.001f * (float) sr);
-            v.releaseSamples = std::max (1.0f, std::max (p.releaseMs, shape.amp.releaseMs) * 0.001f * (float) sr);
-        }
+        // Every voice goes through envelopes: its pad's own, or the instrument's.
+        v.shaped = true;
+        v.mods.restart ((uint32_t) ++modSeed);
+        const auto& base = p.ownEnv ? p.env : shape;
+        const auto s = spread.used() ? spread.apply (base, v.mods.draws) : base;
+        v.attackStep = 1.0f / std::max (1.0f, s.amp.attackMs * 0.001f * (float) sr);
+        v.releaseSamples = std::max (1.0f, s.amp.releaseMs * 0.001f * (float) sr);
         v.stemMask = p.stemMask;
         v.filter = std::clamp (p.filter, -1.0f, 1.0f);
     }
@@ -603,7 +602,7 @@ public:
             }
     }
 
-    // The pitch wheel of a channel, -1 to 1. Only the multisampler's slices follow it.
+    // The pitch wheel of a channel, -1 to 1. Every pad voice follows it.
     void setBend (int channel, float value)
     {
         if (channel >= 1 && channel <= 16)
@@ -682,6 +681,21 @@ public:
     // The pads' volume and pitch while the multisampler plays them: 1 and 1 change nothing. The shape is
     // only for the notes it starts.
     // `selectNow` is where the multisampler's Select is, `wheelRange` the pitch wheel's in semitones.
+    // How far each note's envelopes differ, at random.
+    void setSpread (const ms::ShapeSpread& s) { spread = s; }
+
+    // From the instrument's LFO and random, every few dozen samples; and the tempo synced ones follow.
+    // perNote: the instrument's random, when each note takes its own value of it.
+    void setModulation (float cutoffSemis, float pan, double bpm, const ms::Osc* perNote = nullptr)
+    {
+        noteRandomOn = perNote != nullptr && perNote->used();
+        if (noteRandomOn)
+            noteRandom = *perNote;
+        modCutoff = cutoffSemis;
+        modPan = pan;
+        modBpm = bpm > 0.0 ? bpm : 120.0;
+    }
+
     void setVoiceControls (float gain, double bend, const ms::Shape& s, float selectNow = 0.0f, bool selectLive = false, float wheelRange = 0.0f)
     {
         shape = s;
@@ -779,8 +793,9 @@ private:
         float env = 0, attackStep = 1, releaseSamples = 1, releaseStep = 0;
         uint32_t stemMask = 0xffffffffu;
         std::array<float, kMaxStems> w {};
-        bool shaped = false, decaying = false; // played by the multisampler
+        bool shaped = false, decaying = false; // through the instrument's envelopes (every pad voice; not the transport)
         ms::VoiceShape shape;
+        ms::VoiceMods mods; // its pad's LFO and random
 
         void release()
         {
@@ -898,7 +913,26 @@ private:
                 for (int at = 0; at < n && v.active; at += piece)
                 {
                     const int len = std::min (piece, n - at);
-                    const double speed = v.shape.prepare (shape, len, sr, (double) (v.channel <= 16 ? bends[(size_t) v.channel] * bendRange : 0.0f));
+                    const auto* padMods = c.pads != nullptr && v.pad >= 0 && v.pad < kNumPads ? &c.pads->pads[(size_t) v.pad].mods : nullptr;
+                    auto m = v.mods.next (padMods != nullptr && padMods->used() ? padMods : nullptr, noteRandomOn ? &noteRandom : nullptr, len, sr, modBpm);
+                    m.cutoffSemis += modCutoff;
+                    m.pan += modPan;
+                    const auto vs = voiceShape (v, c);
+                    const double speed = v.shape.prepare (vs, len, sr, (double) (v.channel <= 16 ? bends[(size_t) v.channel] * bendRange : 0.0f) + m.pitchSemis,
+                                                          (double) m.cutoffSemis);
+                    // The LFOs' and randoms' level and pan, eased in over a few milliseconds.
+                    const float wantL = m.gain * m.left(), wantR = m.gain * m.right();
+                    if (v.mods.gainL < 0.0f)
+                    {
+                        v.mods.gainL = wantL;
+                        v.mods.gainR = wantR;
+                    }
+                    else
+                    {
+                        const float k = (float) (1.0 - std::exp (-len / (0.003 * sr)));
+                        v.mods.gainL += (wantL - v.mods.gainL) * k;
+                        v.mods.gainR += (wantR - v.mods.gainR) * k;
+                    }
                     const float before = v.selectGain;
                     if (v.live)
                     {
@@ -906,11 +940,16 @@ private:
                         v.selectGain = std::abs (to - before) < 1.0e-5f ? to : before + (to - before) * (float) (1.0 - std::exp (-len / (0.005 * sr)));
                     }
                     const float from = (voiceGainFrom + voiceGainStep * (float) at) * before, to = (voiceGainFrom + voiceGainStep * (float) (at + len)) * v.selectGain;
-                    renderVoice (v, dl + at, dr + at, len, numStems, from, (to - from) / (float) len, voiceBend * speed);
+                    const float keepL = v.gainL, keepR = v.gainR;
+                    v.gainL *= v.mods.gainL;
+                    v.gainR *= v.mods.gainR;
+                    renderVoice (v, dl + at, dr + at, len, numStems, from, (to - from) / (float) len, voiceBend * speed, vs);
+                    v.gainL = keepL;
+                    v.gainR = keepR;
                 }
                 continue;
             }
-            renderVoice (v, dl, dr, n, numStems, vp == &preview ? 1.0f : voiceGainFrom, vp == &preview ? 0.0f : voiceGainStep, vp == &preview ? 1.0 : voiceBend);
+            renderVoice (v, dl, dr, n, numStems, vp == &preview ? 1.0f : voiceGainFrom, vp == &preview ? 0.0f : voiceGainStep, vp == &preview ? 1.0 : voiceBend, shape);
         }
         if (! preview.active)
             previewView.on.store (false, std::memory_order_relaxed);
@@ -990,7 +1029,21 @@ private:
         }
     }
 
-    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems, float gain, float gainStep, double bend)
+    // A pad's own envelopes, or the instrument's.
+    const ms::Shape& shapeFor (int pad, const Context& c) const
+    {
+        if (c.pads != nullptr && pad >= 0 && pad < kNumPads && c.pads->pads[(size_t) pad].ownEnv)
+            return c.pads->pads[(size_t) pad].env;
+        return shape;
+    }
+    // This voice's: with its note's spread, if there is one.
+    ms::Shape voiceShape (const Voice& v, const Context& c) const
+    {
+        const auto& base = shapeFor (v.pad, c);
+        return spread.used() ? spread.apply (base, v.mods.draws) : base;
+    }
+
+    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems, float gain, float gainStep, double bend, const ms::Shape& vs)
     {
         const Stereo* single = v.buf != nullptr ? v.buf : (v.useFull ? v.rendered->full.get() : nullptr);
         // Per-pad filter, same curve as the global one.
@@ -998,7 +1051,7 @@ private:
         const bool fOn = fa > 0.02f, fHigh = v.filter > 0.0f;
         const float fHz = fHigh ? 20.0f * std::pow (400.0f, fa) : 20000.0f * std::pow (1.0f / 250.0f, fa);
         const float fG = std::tan (3.14159265f * std::min (fHz, (float) sr * 0.45f) / (float) sr);
-        const float decay = v.shaped ? (float) ms::decayRate (shape.amp.decayMs, sr) : 0.0f;
+        const float decay = v.shaped ? (float) ms::decayRate (vs.amp.decayMs, sr) : 0.0f;
         const double edgeFade = 0.003 * sr; // de-click the end of every slice
         const int length = single != nullptr ? single->size() : v.rendered->length();
         // A backwards fractional read can interpolate against the previous slice at its start.
@@ -1057,8 +1110,8 @@ private:
             }
             else if (v.decaying)
             {
-                v.env += (shape.amp.sustain - v.env) * decay;
-                if (shape.amp.sustain <= 0.0f && v.env < 1.0e-4f)
+                v.env += (vs.amp.sustain - v.env) * decay;
+                if (vs.amp.sustain <= 0.0f && v.env < 1.0e-4f)
                 {
                     v.active = false;
                     return;
@@ -1179,6 +1232,12 @@ private:
     std::bitset<kNumPads> external; // pads with input waiting in padL/padR
     float voiceGain = 1.0f, voiceGainTarget = 1.0f, voiceGainStep = 0.0f;
     double voiceBend = 1.0;
+    float modCutoff = 0.0f, modPan = 0.0f; // the instrument's LFO and random, now
+    double modBpm = 120.0;
+    ms::Osc noteRandom;
+    bool noteRandomOn = false;
+    ms::ShapeSpread spread;
+    uint32_t modSeed = 0;
     float select = 0.0f, bendRange = 0.0f;
     std::array<float, 17> bends {}; // by channel
     ms::Shape shape;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "Envelopes.h"
 #include "PadGrid.h"
 #include "Theme.h"
 
@@ -23,7 +24,7 @@ public:
     // The pads below it are the chopper's: they show and play its samples.
     void padFace (int pad, PadFace&, juce::Graphics&) const;
     std::function<void()> onPadsChanged;
-    static constexpr int minimumHeight = 470;
+    static constexpr int minimumHeight = 420; // tool row, zone strip, keyboard and a usable map
     void tick();           // about 30 times a second, while shown
     void refresh();
 
@@ -48,11 +49,11 @@ public:
     // to hi, or of the velocities. Samples on the same keys stay together.
     void distributeKeys (int lo, int hi);
     void distributeVelocities();
+    void distributeOneKeyEach (int from); // each on a key of its own, side by side
     // Or of the SELECT knob, so that it picks which one on a key plays. together: puts them all on the
     // keys of the one shown first.
     void distributeSelect (bool together);
     void showList (bool);      // the rows, or else the map
-    juce::Component& envelopePage(); // the instrument's envelopes, for the GLOBAL tab
     void select (chop::ms::Id, bool add);
 
     bool handleKey (const juce::KeyPress&);
@@ -63,8 +64,6 @@ private:
     class List;
     class Keyboard;
     class Wave;
-    class EnvelopePage;
-    class EnvelopeGraph;
     enum class ImportMode { NamesC3 = 1, NamesC4, OneKeyEach, VelocitySplit, Layers, RoundRobin, Select };
 
     using Zone = chop::ms::Zone;
@@ -86,7 +85,8 @@ private:
     void askJoin (const juce::StringArray& paths, Id target, int key);
     void clearKey (int key); // cuts it out of every zone that has it
     void toggleRoundRobin();
-    void bringInChops (int neededPad);
+    void bringInChops (int neededPad, const std::set<int>* onlyTracks = nullptr);
+    std::set<int> representedTracks() const; // tracks whose audio already has zones here
     // Zones that are slices follow their pads, and edits made to them here go to the pads.
     Zone fromPad (Zone, int pad) const;
     void followPads();
@@ -150,14 +150,8 @@ private:
     std::unique_ptr<List> list;
     std::unique_ptr<Keyboard> keyboard;
     std::unique_ptr<Wave> wave;
-    // Amp, filter and pitch
-    std::array<std::vector<std::unique_ptr<Knob>>, 3> shapeKnobs;
-    std::array<std::unique_ptr<EnvelopeGraph>, 3> graphs;
-    std::array<juce::Label, 3> shapeTitles;
-    std::unique_ptr<EnvelopePage> envelopes;
-    void layoutEnvelopes (juce::Rectangle<int>);
-    juce::TextButton filterType { "LOW PASS" }, monoBtn { "POLY" }, liveBtn { "LIVE SELECT" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment, monoAttachment, liveAttachment;
+    juce::TextButton monoBtn { "POLY" }, liveBtn { "LIVE SELECT" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoAttachment, liveAttachment;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> toolArea, zoneArea;
 

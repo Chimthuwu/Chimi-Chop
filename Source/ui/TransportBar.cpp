@@ -222,7 +222,7 @@ void TransportBar::resized()
     area.removeFromRight (10);
     exportBtn.setBounds (area.removeFromRight (94).withSizeKeepingCentre (94, 36));
     area.removeFromRight (8);
-    auto volumeArea = area.removeFromRight (66).withSizeKeepingCentre (66, 74);
+    auto volumeArea = area.removeFromRight (66).withSizeKeepingCentre (66, 62);
     volumeLabel.setBounds (volumeArea.removeFromTop (12));
     volume.setBounds (volumeArea);
     area.removeFromRight (8);

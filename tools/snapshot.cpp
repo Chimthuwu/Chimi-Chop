@@ -7,6 +7,7 @@
 // "sizes" also writes the empty state, -compact (1000x700), -expanded (1600x1000), -multi (a
 // mixed-value multi-selection), the PAD/GLOBAL/STEMS workspaces, the STEMS waveform view, and the
 // appearance popover, so the layout can be compared at several host window sizes and states.
+#include <set>
 #include <tuple>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -839,7 +840,7 @@ int main (int argc, char** argv)
             set ("msCutoff", 900.0f);
             set ("msResonance", 35.0f);
             set ("msFilterEnv", 48.0f);
-            e->setWorkspaceTab (2); // GLOBAL
+            e->setWorkspaceTab (1); // GLOBAL
             panel.tick();
             writeShot ("-multi-envelopes");
             e->setWorkspaceTab (0);
@@ -1028,6 +1029,192 @@ int main (int argc, char** argv)
             if (e != nullptr)
                 e->refreshAll();
             writeShot ("-tracks-first");
+
+            // A pad's own envelopes: a slow attack on one pad, the instrument's on the others.
+            int pad = -1;
+            for (int i = 0; i < chop::kNumPads && pad < 0; ++i)
+                if (proc.getPad (i).hasCue() && proc.padOnScreen (i))
+                    pad = i;
+            auto early = [&] {
+                proc.triggerPadFromUI (pad, true);
+                float peak = 0.0f;
+                for (int b = 0; b < 6; ++b)
+                {
+                    block.clear();
+                    proc.processBlock (block, none);
+                    peak = juce::jmax (peak, block.getMagnitude (0, 512));
+                }
+                proc.triggerPadFromUI (pad, false);
+                for (int b = 0; b < 60; ++b)
+                    proc.processBlock (block, none);
+                return peak;
+            };
+            if (pad >= 0)
+            {
+                const float global = early();
+                auto p = proc.getPad (pad);
+                p.ownEnv = true;
+                p.env.amp.attackMs = 2000.0f;
+                p.env.cutoff = 400.0f;
+                proc.setPad (pad, p);
+                const float own = early();
+                std::printf ("a pad's own envelopes, the first 64 ms: %.3f on the instrument's, %.3f on its own\n", global, own);
+                check (global > 0.05f && own < global * 0.2f, "a pad plays its own envelopes");
+                proc.selectedPad = pad;
+                if (e != nullptr)
+                {
+                    e->openPadEnvelopes (true);
+                    writeShot ("-pad-env");
+                    e->openPadEnvelopes (false);
+                }
+                p.ownEnv = false;
+                proc.setPad (pad, p);
+                check (std::abs (early() - global) < 0.01f, "and the instrument's again once it follows them");
+
+                // LFOs: how far the level of a held pad swings over half a second, block by block.
+                auto swing = [&] {
+                    proc.triggerPadFromUI (pad, true);
+                    float lo = 1.0e9f, hi = 0.0f;
+                    for (int b = 0; b < 48; ++b)
+                    {
+                        block.clear();
+                        proc.processBlock (block, none);
+                        if (b >= 4)
+                        {
+                            const float m = block.getRMSLevel (0, 0, 512);
+                            lo = juce::jmin (lo, m);
+                            hi = juce::jmax (hi, m);
+                        }
+                    }
+                    proc.triggerPadFromUI (pad, false);
+                    for (int b = 0; b < 60; ++b)
+                        proc.processBlock (block, none);
+                    return hi > 0.0f ? lo / hi : 1.0f;
+                };
+                auto setParam = [&] (const char* id, float value) {
+                    auto* prm = proc.apvts.getParameter (id);
+                    prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+                };
+                const float still = swing();
+                setParam ("lfoVolume", 100.0f);
+                setParam ("lfoRate", 6.0f);
+                const float globalLfo = swing();
+                setParam ("lfoVolume", 0.0f);
+                p = proc.getPad (pad);
+                p.mods.lfo.to[chop::ms::ModVolume] = 1.0f;
+                p.mods.lfo.rateHz = 6.0f;
+                proc.setPad (pad, p);
+                const float padLfo = swing();
+                std::printf ("LFO on the volume, quietest block over loudest: %.2f without, %.2f the instrument's, %.2f the pad's\n", still, globalLfo, padLfo);
+                check (still > 0.3f && globalLfo < 0.1f && padLfo < 0.1f, "the instrument's LFO and a pad's move its level");
+                if (e != nullptr)
+                {
+                    e->openPadEnvelopes (true);
+                    e->showModulators (true);
+                    writeShot ("-pad-mods");
+                    e->openPadEnvelopes (false);
+                    setParam ("rndSelect", 60.0f);
+                    setParam ("rndSync", 1.0f);
+                    setParam ("lfoPitch", 8.0f);
+                    e->setWorkspaceTab (1);
+                    writeShot ("-global-mods");
+                    e->showModulators (false);
+                    e->setWorkspaceTab (0);
+                    for (auto* id : { "rndSelect", "rndSync", "lfoPitch" })
+                        setParam (id, 0.0f);
+                }
+                p.mods = {};
+                proc.setPad (pad, p);
+
+                // Each hit: its left and right levels, and how loud it starts.
+                struct Hit { float left, right, early; };
+                auto hit = [&] {
+                    proc.triggerPadFromUI (pad, true);
+                    Hit h { 0.0f, 0.0f, 0.0f };
+                    for (int b = 0; b < 8; ++b)
+                    {
+                        block.clear();
+                        proc.processBlock (block, none);
+                        if (b == 0)
+                            h.early = block.getRMSLevel (0, 0, 512);
+                        h.left += block.getRMSLevel (0, 0, 512);
+                        h.right += block.getRMSLevel (1, 0, 512);
+                    }
+                    proc.triggerPadFromUI (pad, false);
+                    for (int b = 0; b < 60; ++b)
+                        proc.processBlock (block, none);
+                    return h;
+                };
+                setParam ("pan", -100.0f);
+                const auto hard = hit();
+                setParam ("pan", 0.0f);
+                std::printf ("PAN all the way left: left %.3f, right %.3f\n", hard.left, hard.right);
+                check (hard.left > 0.1f && hard.right < hard.left * 0.02f, "the instrument's PAN");
+
+                setParam ("rndPan", 100.0f);
+                setParam ("rndPerNote", 1.0f);
+                setParam ("rndRate", 0.01f); // so that only PER NOTE can move it within a hit
+                float lo = 1.0f, hi = -1.0f;
+                bool steady = true;
+                for (int i = 0; i < 8; ++i)
+                {
+                    const auto h = hit();
+                    const float balance = (h.right - h.left) / juce::jmax (1.0e-6f, h.right + h.left);
+                    lo = juce::jmin (lo, balance);
+                    hi = juce::jmax (hi, balance);
+                    steady = steady && std::isfinite (balance);
+                }
+                setParam ("rndPan", 0.0f);
+                setParam ("rndPerNote", 0.0f);
+                setParam ("rndRate", 4.0f);
+                std::printf ("PER NOTE random pan, eight hits: balance from %.2f to %.2f\n", lo, hi);
+                check (steady && hi - lo > 0.5f, "PER NOTE: every hit somewhere else");
+
+                setParam ("msAttack", 200.0f);
+                setParam ("spAttack", 100.0f);
+                float quiet = 1.0e9f, loud = 0.0f;
+                for (int i = 0; i < 8; ++i)
+                {
+                    const float early = hit().early;
+                    quiet = juce::jmin (quiet, early);
+                    loud = juce::jmax (loud, early);
+                }
+                std::printf ("+/- PER NOTE on the attack, eight hits' first 11 ms: %.3f to %.3f\n", quiet, loud);
+                check (loud > quiet * 2.0f, "the envelopes differ from note to note");
+                if (e != nullptr)
+                {
+                    e->setWorkspaceTab (1);
+                    e->showSpread (true);
+                    writeShot ("-global-spread");
+                    e->showSpread (false);
+                    e->setWorkspaceTab (0);
+                }
+                setParam ("spAttack", 0.0f);
+                setParam ("msAttack", 1.0f);
+            }
+        }
+
+        {
+            // DISTRIBUTE, one key each: samples on the same keys each get one of their own, side by side.
+            instrument.setEngine (chop::ms::Engine::Multisampler);
+            auto zones = instrument.getModel().zones;
+            for (auto& z : zones)
+                z.key = { 60, 64, 0, 0 };
+            for (const auto& z : zones)
+                instrument.setZone (z);
+            panel.distributeOneKeyEach (60);
+            std::set<int> keys;
+            bool single = true;
+            for (const auto& z : instrument.getModel().zones)
+            {
+                keys.insert (z.key.lo);
+                single = single && z.key.lo == z.key.hi && z.root == z.key.lo;
+            }
+            const auto& after = instrument.getModel().zones;
+            std::printf ("one key each: %d samples on %d keys, %d to %d\n", (int) after.size(), (int) keys.size(),
+                         keys.empty() ? -1 : *keys.begin(), keys.empty() ? -1 : *keys.rbegin());
+            check (single && (int) keys.size() >= (int) after.size() - 2 && *keys.begin() == 60 && *keys.rbegin() - *keys.begin() + 1 == (int) keys.size(),
+                   "DISTRIBUTE one key each: a key apiece, side by side from C");
         }
         std::printf ("multisampler: %d zones, %d sound, %s\n", (int) zones.size(), sounding, fails == 0 ? "OK" : "FAILED");
         return fails == 0 ? 0 : 4;
@@ -1189,13 +1376,13 @@ int main (int argc, char** argv)
             e->setPadFxOpen (false);
             proc.undo();
             e->refreshAll();
+            // The GLOBAL tab now holds the step row: filled from a preset, so the shot shows steps.
+            proc.applySequencePreset (4);
+            proc.setSequenceRunning (false);
+            e->refreshAll();
             e->setWorkspaceTab (1);
-            proc.setPatternRunning (false);
-            proc.setPattern (2);
-            writeShot ("-pattern");
-            e->setWorkspaceTab (2);
             writeShot ("-global");
-            e->setWorkspaceTab (3);
+            e->setWorkspaceTab (2);
             writeShot ("-stems-tab");
             e->setWorkspaceTab (0);
         }
@@ -1233,10 +1420,8 @@ int main (int argc, char** argv)
                 ed->setSize (w, h);
                 e->refreshAll();
                 e->setWorkspaceTab (1);
-                writeShot (juce::String ("-pattern-") + tag);
-                e->setWorkspaceTab (2);
                 writeShot (juce::String ("-global-") + tag);
-                e->setWorkspaceTab (3);
+                e->setWorkspaceTab (2);
                 writeShot (juce::String ("-stems-") + tag + "-tab");
                 e->setWorkspaceTab (0);
                 writeShot (juce::String ("-pad-") + tag);

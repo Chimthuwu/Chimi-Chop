@@ -64,7 +64,7 @@ stems you want.
 
 ## The interface
 
-One window, four contextual workspaces under the waveform. The waveform stays the centre of the
+One window, three contextual workspaces under the waveform. The waveform stays the centre of the
 instrument; the workspace below it changes with what you are doing.
 
 ![PAD workspace, Two Banks](docs/ui/after-banks-two.png)
@@ -73,17 +73,6 @@ instrument; the workspace below it changes with what you are doing.
   share it evenly, and 2x2 or All Banks lay all four out together. Any bank can be popped out into
   its own always-on-top window and brought back. Pad names, durations and keys scale with the pad.
   The inspector on the right edits the selected pads, or every selected pad at once.
-- **PATTERN.** Sixteen built-in rhythms (arpeggios: Up, Down, Up-Down, Random, 8ths, Gallop,
-  Offbeat, 3-3-2, Stutter; drum grooves: Four on Floor, Boom Bap, Half-Time, Breakbeat, Trap Hats)
-  that play your pads. Push a tile and it starts, in time with the host tempo and position
-  (free-running at the track tempo when the host is stopped). The pads it plays are the selected
-  pads (two or more), otherwise every chopped pad in the current bank, taken in order: arpeggios
-  walk through them, drum grooves read them as kick, snare, hat. Rate (1/8, 1/16, 1/32, triplets)
-  and gate are adjustable. Pull the **DRAG MIDI** chip into your DAW's piano roll or a MIDI track
-  to get the same pattern as a MIDI clip on the pads' keys (saved in `Music/ChimChops/Patterns`),
-  ready to edit.
-
-![PATTERN workspace](docs/ui/after-pattern.png)
 
 - **Pad FX.** Every pad has its own channel strip, opened from the **FX** button in the inspector
   (it shows a dot when the pad has effects set). The button swaps the level / pan / filter knobs
@@ -101,13 +90,27 @@ instrument; the workspace below it changes with what you are doing.
 
 ![Pad FX: EQ replaces the pad grid, effects replace the knobs](docs/ui/after-fx.png)
 
-- **GLOBAL.** Volume, filter, velocity and **OTT**, then **Pitch** (the same transpose as the key target),
+- **GLOBAL.** A sixteen-step row sits at the top: each step plays a pad (a slice is a pad) or, when
+  it names none, a MIDI note for the multisampler. Push a step to add it or take it out, drag up
+  and down on it for its velocity, and set the selected step's pad, note, length and velocity in
+  the row below. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
+  Stutter) fill the row as presets, and editing a step makes it **CUSTOM** from there. **START**
+  runs it in time with the host tempo and position (free-running at the track tempo when the host
+  is stopped); it plays the selected pads (two or more), otherwise every chopped pad in the current
+  bank, and slices are pads. Rate (1/8, 1/16, 1/32, triplets) and gate are adjustable. Pull the
+  **DRAG MIDI** chip into your DAW's piano roll or a MIDI track to get the row as a MIDI clip on
+  its pads' keys (saved in `Music/ChimChops/Sequences`), ready to edit.
+  Below the row: Volume, filter, velocity and **OTT**, then **Pitch** (the same transpose as the key target),
   **Attack** and **Release** (added to every pad's own envelope, 0 = as set), and the **Mono**,
   **Keys**, **Follow** and **Stretch / Repitch** toggles. Stretch / Repitch switches every slice
   between time-kept stretching and tape-style pitch in one undoable step. Quantize and Auto-Chop
   sit below, and the stem mixer fills the right-hand side as a 2 x 2 grid. **OTT** is a one-knob
   multiband upward/downward compressor on the output (three bands, high downward thresholds so it
   mostly lifts what is quiet, with the mids lifted a little less for a smile shape); 0 % is off.
+  The **ENVELOPES / LFO + RANDOM** switch shows the instrument's amp, filter and pitch envelopes,
+  or an LFO and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
+  and glide on the pads, and the PAD, NOTE and VELOCITY each step of the row plays. **PER NOTE** on
+  the random and **+/- PER NOTE** on the envelopes make every hit vary at random on its own.
 
 ![GLOBAL workspace](docs/ui/after-global.png)
 

@@ -282,7 +282,7 @@ extern "C" int LLVMFuzzerTestOneInput (const uint8_t* data, size_t size)
             FUZZ_ASSERT (! pad.hasCue() || (std::isfinite (pad.cue) && pad.cue >= 0.0 && pad.cue <= p->getSample()->lengthSec()),
                          "pad %d cue %f", i, pad.cue);
             FUZZ_ASSERT (std::isfinite (pad.gainDb) && std::isfinite (pad.pan) && std::isfinite (pad.keyShift) && std::isfinite (pad.stretch)
-                             && std::isfinite (pad.filter) && std::isfinite (pad.attackMs) && std::isfinite (pad.releaseMs),
+                             && std::isfinite (pad.filter) && std::isfinite (pad.env.amp.attackMs) && std::isfinite (pad.env.amp.releaseMs),
                          "pad %d has non-finite settings", i);
         }
         FUZZ_ASSERT (std::isfinite (p->getSampleBpm()) && p->getSampleBpm() > 0.0, "bpm %f", p->getSampleBpm());

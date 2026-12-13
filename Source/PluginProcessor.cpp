@@ -9,6 +9,81 @@ using namespace chop;
 
 namespace
 {
+// What the LFOs and randoms can move, as their parameters end.
+constexpr std::array<const char*, chop::ms::numModTargets> kModTargetIds { "Volume", "Pan", "Cutoff", "Pitch", "Play", "Select", "Glide" };
+// What they can move in the step row (not part of an Osc: saved pad mods keep their own numbering).
+constexpr std::array<const char*, chop::ms::Mods::numStepTargets> kStepTargetIds { "Pad", "Note", "Velocity" };
+
+// The envelope numbers each note can spread, at random: a parameter each, "sp" + the name of the
+// one it spreads, and where it is in Shape::values().
+struct SpreadParam
+{
+    const char *id, *name;
+    int index;
+};
+constexpr std::array<SpreadParam, 16> kSpreadParams { {
+    { "spAttack", "Amp Attack", 0 }, { "spDecay", "Amp Decay", 1 }, { "spSustain", "Amp Sustain", 2 }, { "spRelease", "Amp Release", 3 },
+    { "spFilterAttack", "Filter Attack", 4 }, { "spFilterDecay", "Filter Decay", 5 }, { "spFilterSustain", "Filter Sustain", 6 }, { "spFilterRelease", "Filter Release", 7 },
+    { "spPitchAttack", "Pitch Attack", 8 }, { "spPitchDecay", "Pitch Decay", 9 }, { "spPitchSustain", "Pitch Sustain", 10 }, { "spPitchRelease", "Pitch Release", 11 },
+    { "spCutoff", "Cutoff", 12 }, { "spResonance", "Resonance", 13 }, { "spFilterEnv", "Filter Env Amount", 15 }, { "spPitchEnv", "Pitch Env Amount", 16 },
+} };
+
+// A pad's own envelopes, LFO and random as text, for projects and kits: "index:value" for each of
+// their numbers that isn't the default, so that a pad near the defaults costs a few bytes.
+template <size_t N>
+juce::String numbersToString (const std::array<float, N>& v, const std::array<float, N>& d)
+{
+    juce::StringArray parts;
+    for (size_t i = 0; i < N; ++i)
+        if (v[i] != d[i])
+            parts.add (juce::String ((int) i) + ":" + juce::String (v[i])); // as short as it can be and still the same number
+    return parts.joinIntoString (" ");
+}
+template <size_t N>
+std::array<float, N> numbersFromString (const juce::String& text, std::array<float, N> v)
+{
+    juce::StringArray parts;
+    parts.addTokens (text, " ", "");
+    for (const auto& part : parts)
+        if (const int i = part.upToFirstOccurrenceOf (":", false, false).getIntValue(); part.containsChar (':') && juce::isPositiveAndBelow (i, (int) N))
+            v[(size_t) i] = part.fromFirstOccurrenceOf (":", false, false).getFloatValue();
+    return v;
+}
+juce::String envToString (const chop::ms::Shape& e) { return numbersToString (e.values(), chop::ms::Shape {}.values()); }
+chop::ms::Shape envFromString (const juce::String& text) { return chop::ms::Shape::fromValues (numbersFromString (text, chop::ms::Shape {}.values())); }
+chop::ms::Mods modsFromString (const juce::String& text) { return chop::ms::Mods::fromValues (numbersFromString (text, chop::ms::Mods {}.values())); }
+
+// The step row as text: a step is "pad,note,velocity,length", a space between steps. A whole step
+// goes in one property and stays one number, so damage is a step at a time.
+juce::String sequenceToString (const chop::Sequence& s)
+{
+    juce::StringArray parts;
+    for (const auto& st : s.steps)
+        parts.add (juce::String ((int) st.pad) + "," + juce::String ((int) st.note) + "," + juce::String ((int) st.velocity)
+                   + "," + juce::String ((int) st.length));
+    return parts.joinIntoString (" ");
+}
+chop::Sequence sequenceFromString (const juce::String& text)
+{
+    chop::Sequence s;
+    juce::StringArray parts;
+    parts.addTokens (text, " ", "");
+    for (int i = 0; i < chop::Sequence::numSteps && i < parts.size(); ++i)
+    {
+        juce::StringArray f;
+        f.addTokens (parts[i], ",", "");
+        if (f.size() != 4)
+            continue;
+        chop::Step st;
+        st.pad = (int8_t) juce::jlimit (-1, 127, f[0].getIntValue());
+        st.note = (int8_t) juce::jlimit (-1, 127, f[1].getIntValue());
+        st.velocity = (uint8_t) juce::jlimit (0, 127, f[2].getIntValue());
+        st.length = (uint8_t) juce::jlimit (1, chop::Step::maxLength, f[3].getIntValue());
+        s.steps[(size_t) i] = st;
+    }
+    return s;
+}
+
 const juce::StringArray kTempoModes { "Original", "Host Sync", "Manual" };
 const juce::StringArray kQuantize { "Off", "1/32", "1/16", "1/8", "1/4", "1/2", "1 Bar" };
 const double kQuantizeBeats[] = { 0.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0 };
@@ -74,8 +149,8 @@ Pad sanitise (Pad p, double lengthSec)
     p.keyShift = clampF (p.keyShift, -Pad::maxKeyShift, Pad::maxKeyShift, 0.0f);
     p.stretch = clampF (p.stretch, -75.0f, 300.0f, 0.0f);
     p.filter = clampF (p.filter, -1.0f, 1.0f, 0.0f);
-    p.attackMs = clampF (p.attackMs, 0.0f, 2000.0f, 1.0f);
-    p.releaseMs = clampF (p.releaseMs, 1.0f, 4000.0f, 40.0f);
+    p.env = chop::ms::Shape::fromValues (p.env.values());
+    p.mods = chop::ms::Mods::fromValues (p.mods.values());
     p.mode = (PadMode) juce::jlimit (0, 2, (int) p.mode);
     p.choke = juce::jlimit (0, 8, p.choke);
     p.fx.sanitise();
@@ -131,10 +206,11 @@ FlayrChopProcessor::FlayrChopProcessor()
 
     rawVolume = apvts.getRawParameterValue ("volume");
     rawOtt = apvts.getRawParameterValue ("ott");
+    rawPan = apvts.getRawParameterValue ("pan");
+    for (size_t i = 0; i < kSpreadParams.size(); ++i)
+        rawSpread[i] = apvts.getRawParameterValue (kSpreadParams[i].id);
+    rawPerNote = apvts.getRawParameterValue ("rndPerNote");
     rawFilter = apvts.getRawParameterValue ("filter");
-    rawVelocity = apvts.getRawParameterValue ("velocity");
-    rawAttack = apvts.getRawParameterValue ("attack");
-    rawRelease = apvts.getRawParameterValue ("release");
     rawMono = apvts.getRawParameterValue ("mono");
     rawKeys = apvts.getRawParameterValue ("keys");
     rawQuantize = apvts.getRawParameterValue ("quantize");
@@ -142,6 +218,20 @@ FlayrChopProcessor::FlayrChopProcessor()
     rawMultiSelect = apvts.getRawParameterValue ("msSelect");
     rawMultiPlay = apvts.getRawParameterValue ("msPlay");
     rawMultiVelocity = apvts.getRawParameterValue ("msVelocity");
+    for (size_t o = 0; o < 2; ++o)
+    {
+        const juce::String prefix (o == 0 ? "lfo" : "rnd");
+        auto& r = rawMods[o];
+        r.wave = apvts.getRawParameterValue ("lfoWave");
+        r.rate = apvts.getRawParameterValue (prefix + "Rate");
+        r.sync = apvts.getRawParameterValue (prefix + "Sync");
+        r.division = apvts.getRawParameterValue (prefix + "Div");
+        r.smooth = apvts.getRawParameterValue ("rndSmooth");
+        for (size_t t = 0; t < kModTargetIds.size(); ++t)
+            r.to[t] = apvts.getRawParameterValue (prefix + kModTargetIds[t]);
+        for (size_t t = 0; t < kStepTargetIds.size(); ++t)
+            r.steps[t] = apvts.getRawParameterValue (prefix + kStepTargetIds[t]);
+    }
     rawMultiMono = apvts.getRawParameterValue ("msMono");
     rawMultiGlide = apvts.getRawParameterValue ("msGlide");
     rawMultiBend = apvts.getRawParameterValue ("msBend");
@@ -213,19 +303,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
                                                         NormalisableRange<float> (-48.0f, 12.0f, 0.1f, 2.0f), 0.0f,
                                                         AudioParameterFloatAttributes().withLabel ("dB")));
     // One-knob OTT-style multiband compression on the output; 0 % is off.
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "pan", 3 }, "Pan", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pct));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "ott", 1 }, "OTT",
                                                         NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "filter", 1 }, "Filter",
                                                         NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pct));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "velocity", 1 }, "Velocity Sensitivity",
-                                                        NormalisableRange<float> (0.0f, 100.0f, 0.1f), 30.0f, pct));
-    // Global envelope offsets, added to every pad's own attack / release (0 = pads play as set).
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "attack", 1 }, "Global Attack",
-                                                        NormalisableRange<float> (0.0f, 1000.0f, 0.1f, 0.4f), 0.0f,
-                                                        AudioParameterFloatAttributes().withLabel ("ms")));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "release", 1 }, "Global Release",
-                                                        NormalisableRange<float> (0.0f, 2000.0f, 0.1f, 0.4f), 0.0f,
-                                                        AudioParameterFloatAttributes().withLabel ("ms")));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "mono", 1 }, "Mono", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "keys", 1 }, "Keys Mode", false));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "quantize", 1 }, "Quantize", kQuantize, 0));
@@ -246,8 +328,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msSelect", 2 }, "Multi Select", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msPitch", 2 }, "Multi Pitch", NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
                                                         AudioParameterFloatAttributes().withLabel ("st")));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msAttack", 2 }, "Multi Attack", NormalisableRange<float> (1.0f, 2000.0f, 0.1f, 0.4f), 1.0f, ms));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msRelease", 2 }, "Multi Release", NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 50.0f, ms));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msAttack", 2 }, "Amp Attack", NormalisableRange<float> (1.0f, 2000.0f, 0.1f, 0.4f), 1.0f, ms));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msRelease", 2 }, "Amp Release", NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 50.0f, ms));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msPlay", 2 }, "Multi Play Start", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
 
     // Its envelopes and filter, in the order of kMultiShapeIds.
@@ -256,22 +338,50 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
         p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 2 }, name, range, value, a));
     };
     const NormalisableRange<float> times (0.0f, 4000.0f, 0.1f, 0.35f), percent (0.0f, 100.0f, 0.1f);
-    add ("msDecay", "Multi Decay", times, 300.0f, ms);
-    add ("msSustain", "Multi Sustain", percent, 100.0f, pct);
-    add ("msCutoff", "Multi Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.25f), 20000.0f, AudioParameterFloatAttributes().withLabel ("Hz"));
-    add ("msResonance", "Multi Resonance", percent, 0.0f, pct);
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msHighPass", 2 }, "Multi High Pass", false));
-    add ("msFilterEnv", "Multi Filter Env", NormalisableRange<float> (-96.0f, 96.0f, 0.1f), 0.0f, semitones);
-    add ("msFilterAttack", "Multi Filter Attack", times, 0.0f, ms);
-    add ("msFilterDecay", "Multi Filter Decay", times, 300.0f, ms);
-    add ("msFilterSustain", "Multi Filter Sustain", percent, 0.0f, pct);
-    add ("msFilterRelease", "Multi Filter Release", times, 50.0f, ms);
-    add ("msPitchEnv", "Multi Pitch Env", NormalisableRange<float> (-48.0f, 48.0f, 0.1f), 0.0f, semitones);
-    add ("msPitchAttack", "Multi Pitch Attack", times, 0.0f, ms);
-    add ("msPitchDecay", "Multi Pitch Decay", times, 100.0f, ms);
-    add ("msPitchSustain", "Multi Pitch Sustain", percent, 0.0f, pct);
-    add ("msPitchRelease", "Multi Pitch Release", times, 50.0f, ms);
-    add ("msVelocity", "Multi Velocity", percent, 50.0f, pct); // as the chopper's
+    add ("msDecay", "Amp Decay", times, 300.0f, ms);
+    add ("msSustain", "Amp Sustain", percent, 100.0f, pct);
+    add ("msCutoff", "Filter Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.25f), 20000.0f, AudioParameterFloatAttributes().withLabel ("Hz"));
+    add ("msResonance", "Filter Resonance", percent, 0.0f, pct);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msHighPass", 2 }, "Filter High Pass", false));
+    add ("msFilterEnv", "Filter Env Amount", NormalisableRange<float> (-96.0f, 96.0f, 0.1f), 0.0f, semitones);
+    add ("msFilterAttack", "Filter Attack", times, 0.0f, ms);
+    add ("msFilterDecay", "Filter Decay", times, 300.0f, ms);
+    add ("msFilterSustain", "Filter Sustain", percent, 0.0f, pct);
+    add ("msFilterRelease", "Filter Release", times, 50.0f, ms);
+    add ("msPitchEnv", "Pitch Env Amount", NormalisableRange<float> (-48.0f, 48.0f, 0.1f), 0.0f, semitones);
+    add ("msPitchAttack", "Pitch Attack", times, 0.0f, ms);
+    add ("msPitchDecay", "Pitch Decay", times, 100.0f, ms);
+    add ("msPitchSustain", "Pitch Sustain", percent, 0.0f, pct);
+    add ("msPitchRelease", "Pitch Release", times, 50.0f, ms);
+    add ("msVelocity", "Velocity Sensitivity", percent, 50.0f, pct); // every voice's
+
+    // How far each envelope number differs from one note to the next.
+    for (const auto& sp : kSpreadParams)
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { sp.id, 3 }, juce::String ("Per Note ") + sp.name, NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+
+    // The instrument's LFO and random, and how far each moves what.
+    {
+        const NormalisableRange<float> rate (0.01f, 40.0f, 0.01f, 0.3f), depth (-100.0f, 100.0f, 0.1f);
+        const juce::StringArray divisions { "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32" };
+        const auto hz = AudioParameterFloatAttributes().withLabel ("Hz");
+        for (const auto* prefix : { "lfo", "rnd" })
+        {
+            const juce::String id (prefix), name (juce::String (prefix) == "lfo" ? "LFO" : "Random");
+            if (id == "lfo")
+                p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "lfoWave", 3 }, "LFO Wave", juce::StringArray { "Sine", "Triangle", "Saw", "Square" }, 0));
+            p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + "Rate", 3 }, name + " Rate", rate, id == "lfo" ? 2.0f : 4.0f, hz));
+            p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id + "Sync", 3 }, name + " Sync", false));
+            p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { id + "Div", 3 }, name + " Note", divisions, 4));
+            if (id == "rnd")
+                p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "rndPerNote", 3 }, "Random Per Note", false));
+            if (id == "rnd")
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "rndSmooth", 3 }, "Random Smooth", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+            for (const auto* target : kModTargetIds)
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + target, 3 }, name + " to " + juce::String (target), depth, 0.0f, pct));
+            for (const auto* target : kStepTargetIds)
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + target, 3 }, name + " to Step " + juce::String (target), depth, 0.0f, pct));
+        }
+    }
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msMono", 2 }, "Multi Mono", false));
     add ("msGlide", "Multi Glide", NormalisableRange<float> (0.0f, 2000.0f, 0.1f, 0.4f), 0.0f, ms);
     add ("msBend", "Multi Bend Range", NormalisableRange<float> (0.0f, 24.0f, 1.0f), 2.0f, semitones);
@@ -315,10 +425,10 @@ Globals FlayrChopProcessor::readGlobals() const
     Globals g;
     g.gain = juce::Decibels::decibelsToGain (finiteOr (rawVolume->load(), 0.0f), -47.9f);
     g.filter = juce::jlimit (-1.0f, 1.0f, finiteOr (rawFilter->load(), 0.0f) / 100.0f);
-    g.velocity = juce::jlimit (0.0f, 1.0f, finiteOr (rawVelocity->load(), 30.0f) / 100.0f);
-    g.attackMs = juce::jlimit (0.0f, 1000.0f, finiteOr (rawAttack->load(), 0.0f));
+    const auto controls = readMultiControls(); // one instrument: the envelopes and velocity are every voice's
+    g.velocity = controls.velocity;
+    g.shape = controls.shape;
     g.ott = juce::jlimit (0.0f, 1.0f, finiteOr (rawOtt->load(), 0.0f) * 0.01f);
-    g.releaseMs = juce::jlimit (0.0f, 2000.0f, finiteOr (rawRelease->load(), 0.0f));
     g.mono = rawMono->load() > 0.5f;
     g.keysMode = rawKeys->load() > 0.5f;
     g.keysPad = keysPadAudio.load (std::memory_order_relaxed);
@@ -337,31 +447,72 @@ Globals FlayrChopProcessor::readGlobals() const
 }
 
 //==============================================================================
-// Patterns
+// The step row
 
-void FlayrChopProcessor::setPattern (int index)
+void FlayrChopProcessor::setSequence (const chop::Sequence& s)
 {
-    patternIndex.store (juce::jlimit (0, (int) chop::builtInPatterns().size() - 1, index));
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        sequenceData[i].store (chop::Sequence::pack (s.steps[i]), std::memory_order_relaxed);
+    sequencePreset.store (-1);
 }
 
-void FlayrChopProcessor::setPatternRunning (bool shouldRun)
+chop::Sequence FlayrChopProcessor::getSequence() const
+{
+    chop::Sequence s;
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        s.steps[i] = chop::Sequence::unpack (sequenceData[i].load (std::memory_order_relaxed));
+    return s;
+}
+
+void FlayrChopProcessor::setStep (int index, const chop::Step& step)
+{
+    if (! juce::isPositiveAndBelow (index, chop::Sequence::numSteps))
+        return;
+    sequenceData[(size_t) index].store (chop::Sequence::pack (step), std::memory_order_relaxed);
+    sequencePreset.store (-1);
+}
+
+chop::Step FlayrChopProcessor::getStep (int index) const
+{
+    if (! juce::isPositiveAndBelow (index, chop::Sequence::numSteps))
+        return {};
+    return chop::Sequence::unpack (sequenceData[(size_t) index].load (std::memory_order_relaxed));
+}
+
+void FlayrChopProcessor::applySequencePreset (int index)
+{
+    if (index < 0 || index >= (int) chop::builtInPatterns().size())
+    {
+        sequencePreset.store (-1);
+        return;
+    }
+    refreshSequencePads();
+    setSequence (chop::presetSequence (index, getSequencePads()));
+    sequencePreset.store (index);
+}
+
+void FlayrChopProcessor::setSequenceRunning (bool shouldRun)
 {
     if (shouldRun)
-        refreshPatternSources();
-    patternRunning.store (shouldRun);
+    {
+        refreshSequencePads();
+        if (! getSequence().used()) // nothing programmed yet: start from the preset on show
+            applySequencePreset (juce::jmax (0, getSequencePreset()));
+    }
+    sequenceRunning.store (shouldRun);
 }
 
-void FlayrChopProcessor::setPatternRate (int index)
+void FlayrChopProcessor::setSequenceRate (int index)
 {
-    patternRate.store (juce::jlimit (0, (int) chop::patternRates().size() - 1, index));
+    sequenceRate.store (juce::jlimit (0, (int) chop::patternRates().size() - 1, index));
 }
 
-void FlayrChopProcessor::setPatternGate (float fraction)
+void FlayrChopProcessor::setSequenceGate (float fraction)
 {
-    patternGate.store (juce::jlimit (0.1f, 1.0f, fraction));
+    sequenceGate.store (juce::jlimit (0.1f, 1.0f, fraction));
 }
 
-void FlayrChopProcessor::refreshPatternSources()
+void FlayrChopProcessor::refreshSequencePads()
 {
     std::vector<int> v;
     for (int i = 0; i < kNumPads; ++i)
@@ -375,171 +526,215 @@ void FlayrChopProcessor::refreshPatternSources()
                 v.push_back (i);
     }
     for (size_t i = 0; i < v.size(); ++i)
-        patternSrc[i].store (v[i], std::memory_order_relaxed);
-    patternSrcCount.store ((int) v.size(), std::memory_order_release);
+        sequencePads[i].store (v[i], std::memory_order_relaxed);
+    sequencePadCount.store ((int) v.size(), std::memory_order_release);
 }
 
-std::vector<int> FlayrChopProcessor::getPatternSources() const
+std::vector<int> FlayrChopProcessor::getSequencePads() const
 {
     std::vector<int> v;
-    const int count = juce::jlimit (0, kNumPads, patternSrcCount.load (std::memory_order_acquire));
+    const int count = juce::jlimit (0, kNumPads, sequencePadCount.load (std::memory_order_acquire));
     for (int i = 0; i < count; ++i)
-        v.push_back (patternSrc[(size_t) i].load (std::memory_order_relaxed));
+        v.push_back (sequencePads[(size_t) i].load (std::memory_order_relaxed));
     return v;
 }
 
-void FlayrChopProcessor::generatePattern (juce::MidiBuffer& midi, int n, double hostBpmNow, double ppq, bool sync, const Context& c)
+void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double hostBpmNow, double ppq, bool sync,
+                                           const Context& c, const chop::ms::Mods& mods)
 {
-    constexpr int channel = 16; // its own channel: pattern notes never collide with played ones
-    const bool run = patternRunning.load() && ! c.g.keysMode;
+    constexpr int channel = 16; // its own channel: step notes never collide with played ones
+    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
+    const bool run = sequenceRunning.load() && ! c.g.keysMode;
     if (! run)
     {
-        if (patternWasRunning)
+        if (sequenceWasRunning)
         {
+            // Its notes went to the engine that was selected while it ran; release both.
             midi.addEvent (juce::MidiMessage::allNotesOff (channel), 0);
-            for (auto& o : patternOffs)
-                o = PatternOff {};
-            patternWasRunning = false;
-            patternStep.store (-1);
+            multiMidi.addEvent (juce::MidiMessage::allNotesOff (channel), 0);
+            for (auto& o : stepOffs)
+                o = StepOff {};
+            sequenceWasRunning = false;
+            sequenceStep.store (-1);
         }
         return;
     }
 
-    const auto& patterns = chop::builtInPatterns();
-    const auto& pat = patterns[(size_t) juce::jlimit (0, (int) patterns.size() - 1, patternIndex.load())];
-    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].stepsPerBeat;
-    const float gate = patternGate.load();
+    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].stepsPerBeat;
+    const float gate = sequenceGate.load();
     const double sr = hostRate.load() > 0.0 ? hostRate.load() : (getSampleRate() > 0.0 ? getSampleRate() : 48000.0);
     double bpmNow = hostBpmNow > 0.0 ? hostBpmNow : getTargetBpm();
     if (! (bpmNow > 0.0) || ! std::isfinite (bpmNow))
         bpmNow = 120.0;
     const double beatsPerSample = bpmNow / 60.0 / sr;
 
-    if (! patternWasRunning)
+    if (! sequenceWasRunning)
     {
-        patternFreeBeat = 0.0; // a freshly started pattern begins on its first step
-        patternWasRunning = true;
+        sequenceFreeBeat = 0.0; // a freshly started row begins on its first step
+        sequenceWasRunning = true;
     }
-    const double b0 = sync ? ppq : patternFreeBeat;
+    const double b0 = sync ? ppq : sequenceFreeBeat;
     const double b1 = b0 + n * beatsPerSample;
 
     // Note-offs that came due in this block (or move one block closer).
-    for (auto& o : patternOffs)
+    for (auto& o : stepOffs)
         if (o.note >= 0)
         {
             if (o.left < n)
             {
-                midi.addEvent (juce::MidiMessage::noteOff (channel, o.note), (int) juce::jmax<int64_t> (0, o.left));
-                o = PatternOff {};
+                auto& buf = o.multi ? multiMidi : midi;
+                buf.addEvent (juce::MidiMessage::noteOff (channel, o.note), (int) juce::jmax<int64_t> (0, o.left));
+                o = StepOff {};
             }
             else
                 o.left -= n;
         }
 
-    const int count = juce::jlimit (0, kNumPads, patternSrcCount.load (std::memory_order_acquire));
-    if (c.pads != nullptr && count > 0)
+    // What the instrument's LFO and random add to the row: which pad, which note, how loud. Sampled
+    // once a block, which is far shorter than a step, and their own runners so that moving a step
+    // never disturbs the ones shaping the sound.
+    float padAmount = 0.0f, noteAmount = 0.0f, velocityAmount = 0.0f;
+    if (mods.stepUsed())
     {
-        int64_t s = (int64_t) std::ceil (b0 * spb - 1e-9);
-        for (; (double) s / spb < b1 - 1e-12; ++s)
+        if (mods.lfo.sync && sync && bpmNow > 0.0)
+            stepLfo.setPhase (ppq / chop::ms::kSyncBeats[(size_t) mods.lfo.division], mods.lfo, false);
+        if (mods.random.sync && sync && bpmNow > 0.0)
+            stepRandom.setPhase (ppq / chop::ms::kSyncBeats[(size_t) mods.random.division], mods.random, true);
+        const float vL = stepLfo.value (mods.lfo, false), vR = stepRandom.value (mods.random, true);
+        padAmount = mods.lfoSteps[0] * vL + mods.randomSteps[0] * vR;
+        noteAmount = mods.lfoSteps[1] * vL + mods.randomSteps[1] * vR;
+        velocityAmount = mods.lfoSteps[2] * vL + mods.randomSteps[2] * vR;
+        stepLfo.advance (mods.lfo.cyclesPerSecond (bpmNow) * n / sr, mods.lfo, false);
+        stepRandom.advance (mods.random.cyclesPerSecond (bpmNow) * n / sr, mods.random, true);
+    }
+
+    const auto* padTableNow = c.pads;
+    int padCount = 0;
+    for (int p = 0; padTableNow != nullptr && p < kNumPads; ++p)
+        padCount += padTableNow->pads[(size_t) p].hasCue() ? 1 : 0;
+
+    int64_t s = (int64_t) std::ceil (b0 * spb - 1e-9);
+    for (; (double) s / spb < b1 - 1e-12; ++s)
+    {
+        const int at = juce::jlimit (0, n - 1, (int) (((double) s / spb - b0) / beatsPerSample));
+        const int stepInLoop = (int) (((s % chop::Sequence::numSteps) + chop::Sequence::numSteps) % chop::Sequence::numSteps);
+        sequenceStep.store (stepInLoop);
+        auto st = chop::Sequence::unpack (sequenceData[(size_t) stepInLoop].load (std::memory_order_relaxed));
+        if (! st.plays())
+            continue;
+
+        int pad = st.pad, note = st.note;
+        int velocity = juce::jlimit (1, 127, (int) st.velocity);
+
+        // A step that names no pad plays its note, which is what the multisampler needs.
+        if (pad >= 0 && padCount > 0 && padAmount != 0.0f)
         {
-            const int at = juce::jlimit (0, n - 1, (int) (((double) s / spb - b0) / beatsPerSample));
-            const int stepInLoop = (int) (((s % pat.steps) + pat.steps) % pat.steps);
-            const int64_t absolute = juce::jmax<int64_t> (0, s);
-            patternStep.store (stepInLoop);
-            for (int i = 0; i < pat.count; ++i)
-            {
-                const auto& e = pat.events[(size_t) i];
-                if (e.step != stepInLoop)
-                    continue;
-                const int slot = chop::eventSlot (pat, e, absolute, count);
-                const int pad = slot >= 0 ? patternSrc[(size_t) slot].load (std::memory_order_relaxed) : -1;
-                if (! juce::isPositiveAndBelow (pad, kNumPads) || ! c.pads->pads[(size_t) pad].hasCue())
-                    continue; // never let an emptied pad turn into a "drop a cue here" hit
-                const int note = c.pads->note[(size_t) pad];
-                if (! juce::isPositiveAndBelow (note, 128))
-                    continue;
-
-                for (auto& o : patternOffs)
-                    if (o.note == note)
-                        o = PatternOff {}; // a re-trigger replaces the old note's pending release
-                midi.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) juce::jlimit (1, 127, (int) e.velocity)), at);
-
-                const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (e.length * gate / spb / beatsPerSample));
-                const int64_t off = (int64_t) at + len;
-                if (off < n)
-                    midi.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
-                else
-                    for (auto& o : patternOffs)
-                        if (o.note < 0)
-                        {
-                            o = { note, off - n };
-                            break;
-                        }
-            }
+            int ordinal = 0, k = 0;
+            for (int p = 0; p < kNumPads; ++p)
+                if (padTableNow->pads[(size_t) p].hasCue())
+                {
+                    if (p == pad)
+                        ordinal = k;
+                    ++k;
+                }
+            int chosen = ordinal + (int) std::lround ((double) padAmount * padCount);
+            chosen = ((chosen % padCount) + padCount) % padCount;
+            for (int p = 0, seen = 0; p < kNumPads; ++p)
+                if (padTableNow->pads[(size_t) p].hasCue() && seen++ == chosen)
+                {
+                    pad = p;
+                    break;
+                }
         }
+        if (noteAmount != 0.0f && (pad < 0 || multi)) // a pad's note is its key: only a note is free
+            note = juce::jlimit (0, 127, note + (int) std::lround ((double) noteAmount * 12.0));
+        if (velocityAmount != 0.0f)
+            velocity = juce::jlimit (1, 127, velocity + (int) std::lround ((double) velocityAmount * 64.0));
+
+        if (pad >= 0) // a pad (a slice is a pad)
+        {
+            if (padTableNow == nullptr || pad >= kNumPads || ! padTableNow->pads[(size_t) pad].hasCue())
+                continue; // never let an emptied pad turn into a "drop a cue here" hit
+            note = padTableNow->note[(size_t) pad];
+        }
+        if (! juce::isPositiveAndBelow (note, 128))
+            continue;
+
+        auto& buf = multi ? multiMidi : midi;
+        for (auto& o : stepOffs)
+            if (o.note == note && o.multi == multi)
+                o = StepOff {}; // a re-trigger replaces the old note's pending release
+        buf.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) velocity), at);
+
+        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * gate / spb / beatsPerSample));
+        const int64_t off = (int64_t) at + len;
+        if (off < n)
+            buf.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
+        else
+            for (auto& o : stepOffs)
+                if (o.note < 0)
+                {
+                    o = { note, off - n, multi };
+                    break;
+                }
     }
     if (! sync)
-        patternFreeBeat = b1;
+        sequenceFreeBeat = b1;
 }
 
-juce::File FlayrChopProcessor::exportPatternMidi (const juce::File& folder) const
+juce::File FlayrChopProcessor::exportSequenceMidi (const juce::File& folder) const
 {
-    const auto src = getPatternSources();
-    if (src.empty())
-        return {};
-    const auto& patterns = chop::builtInPatterns();
-    const auto& pat = patterns[(size_t) juce::jlimit (0, (int) patterns.size() - 1, patternIndex.load())];
-    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].stepsPerBeat;
-    const float gate = patternGate.load();
-    const int n = (int) src.size();
+    const auto seq = getSequence();
+    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].stepsPerBeat;
+    const float gate = sequenceGate.load();
 
     constexpr int ppqn = 960;
     const int stepTicks = ppqn / spb;
-    const int loops = chop::seamlessLoops (pat, n);
-    const int totalSteps = pat.steps * loops;
     double bpm = hostBpm.load();
     if (! (bpm > 0.0) || ! std::isfinite (bpm))
         bpm = getTargetBpm();
     if (! (bpm > 0.0) || ! std::isfinite (bpm))
         bpm = 120.0;
 
-    juce::MidiMessageSequence seq;
-    seq.addEvent (juce::MidiMessage::textMetaEvent (3, "ChimiChop " + juce::String (pat.name)));
-    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / bpm)));
-    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
-    for (int s = 0; s < totalSteps; ++s)
-        for (int i = 0; i < pat.count; ++i)
-        {
-            const auto& e = pat.events[(size_t) i];
-            if (e.step != s % pat.steps)
-                continue;
-            const int slot = chop::eventSlot (pat, e, s, n);
-            const int note = slot >= 0 ? getPadNote (src[(size_t) slot]) : -1;
-            if (! juce::isPositiveAndBelow (note, 128))
-                continue;
-            const int on = s * stepTicks;
-            const int len = juce::jmax (1, (int) std::lround (e.length * gate * stepTicks));
-            auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) e.velocity));
-            noteOn.setTimeStamp (on);
-            auto noteOff = juce::MidiMessage::noteOff (1, note);
-            noteOff.setTimeStamp (on + len);
-            seq.addEvent (noteOn);
-            seq.addEvent (noteOff);
-        }
+    juce::MidiMessageSequence notes;
+    notes.addEvent (juce::MidiMessage::textMetaEvent (3, "ChimiChop Sequence"));
+    notes.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / bpm)));
+    notes.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
+    int count = 0;
+    for (int s = 0; s < chop::Sequence::numSteps; ++s)
+    {
+        const auto st = seq.steps[(size_t) s];
+        if (! st.plays())
+            continue;
+        const int note = st.pad >= 0 ? getPadNote (st.pad) : st.note;
+        if (! juce::isPositiveAndBelow (note, 128))
+            continue;
+        const int on = s * stepTicks;
+        const int len = juce::jmax (1, (int) std::lround (st.length * gate * stepTicks));
+        auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) st.velocity));
+        noteOn.setTimeStamp (on);
+        auto noteOff = juce::MidiMessage::noteOff (1, note);
+        noteOff.setTimeStamp (on + len);
+        notes.addEvent (noteOn);
+        notes.addEvent (noteOff);
+        ++count;
+    }
+    if (count == 0)
+        return {}; // an empty row writes nothing rather than an empty file
+
     auto end = juce::MidiMessage::endOfTrack();
-    end.setTimeStamp (totalSteps * stepTicks);
-    seq.addEvent (end);
-    seq.sort();
-    seq.updateMatchedPairs();
+    end.setTimeStamp (chop::Sequence::numSteps * stepTicks);
+    notes.addEvent (end);
+    notes.sort();
+    notes.updateMatchedPairs();
 
     juce::MidiFile file;
     file.setTicksPerQuarterNote (ppqn);
-    file.addTrack (seq);
+    file.addTrack (notes);
 
     folder.createDirectory();
     const auto target = folder.getChildFile (juce::File::createLegalFileName (
-        "ChimiChop " + juce::String (pat.name) + " (" + juce::String (n) + (n == 1 ? " pad" : " pads") + ", "
-        + juce::String (chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].name).replaceCharacter ('/', '-') + ").mid"));
+        "ChimiChop Sequence (" + juce::String (chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].name).replaceCharacter ('/', '-') + ").mid"));
     target.deleteFile();
     if (auto stream = target.createOutputStream())
         if (file.writeTo (*stream))
@@ -692,8 +887,10 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             m.pan = p.pan;
             m.speed = std::exp2 (p.keyShift / 12.0) * p.speed(); // a sample's own pitch and speed: no stretching here
             m.filter = p.filter;
-            m.attackMs = p.attackMs;
-            m.releaseMs = p.releaseMs;
+            m.mods = p.mods;
+            m.ownShape = p.ownEnv;
+            if (p.ownEnv)
+                m.shape = p.env;
             m.choke = p.choke;
             return true;
         }
@@ -712,7 +909,61 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape,
                               multiControls.select, multiControls.live, multiControls.bendRange);
 
-    auto renderTo = [&] (int from, int to) {
+    // The instrument's LFO and random move what it does every few dozen samples.
+    const auto globalMods = readGlobalMods();
+    const bool modulating = globalMods.used();
+    const double modBpm = bpm > 0.0 ? bpm : 120.0;
+    const float basePan = juce::jlimit (-1.0f, 1.0f, (std::isfinite (rawPan->load()) ? rawPan->load() : 0.0f) / 100.0f);
+    const bool perNote = rawPerNote->load() >= 0.5f && globalMods.random.used(); // each note its own random value
+    sampler.setModulation (0.0f, basePan, modBpm, perNote ? &globalMods.random : nullptr);
+    chop::ms::ShapeSpread spread;
+    for (size_t i = 0; i < kSpreadParams.size(); ++i)
+        if (const float v = rawSpread[i]->load(); std::isfinite (v))
+            spread.amount[(size_t) kSpreadParams[i].index] = juce::jlimit (0.0f, 1.0f, v / 100.0f);
+    sampler.setSpread (spread);
+    if (! modulating)
+    {
+        auto ctl = multiControls;
+        ctl.bpm = modBpm;
+        ctl.pan = basePan;
+        ctl.spread = spread;
+        multiPlayer.setControls (ctl);
+    }
+    auto modulate = [&] (int at, int len) {
+        chop::ms::ModOut out;
+        const double rate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
+        for (int o = 0; o < 2; ++o)
+        {
+            const auto& osc = o == 0 ? globalMods.lfo : globalMods.random;
+            auto& runner = o == 0 ? globalLfo : globalRandom;
+            if (! osc.used())
+                continue;
+            const bool random = o == 1;
+            if (osc.sync && playing && hasPpq && bpm > 0.0) // on the host's beat
+                runner.setPhase ((ppq + at * bpm / 60.0 / rate) / chop::ms::kSyncBeats[(size_t) osc.division], osc, random);
+            // Per note, each voice has its own value for what moves a voice; the rest moves here.
+            out.add (osc, runner.value (osc, random), chop::ms::numModTargets, random && perNote ? chop::ms::numPadModTargets : 0);
+            runner.advance (osc.cyclesPerSecond (modBpm) * len / rate, osc, random);
+        }
+        auto ctl = multiControls;
+        ctl.gain *= out.gain;
+        ctl.pitch += out.pitchSemis;
+        ctl.play = juce::jlimit (0.0f, 1.0f, ctl.play + out.play);
+        ctl.select = juce::jlimit (0.0f, 1.0f, ctl.select + out.select);
+        ctl.glideMs = juce::jlimit (0.0f, 2000.0f, ctl.glideMs + out.glideMs);
+        ctl.cutoffSemis = out.cutoffSemis;
+        ctl.pan = juce::jlimit (-1.0f, 1.0f, basePan + out.pan);
+        ctl.bpm = modBpm;
+        ctl.randomPerNote = perNote;
+        ctl.noteRandom = globalMods.random;
+        ctl.spread = spread;
+        multiPlayer.setControls (ctl);
+        sampler.setVoiceControls ((multi ? multiControls.gain : 1.0f) * out.gain, std::exp2 (((multi ? multiControls.pitch : 0.0f) + out.pitchSemis) / 12.0),
+                                  multiControls.shape, ctl.select, multiControls.live, multiControls.bendRange);
+        sampler.setModulation (out.cutoffSemis, ctl.pan, modBpm, perNote ? &globalMods.random : nullptr);
+    };
+
+    auto renderPiece = [&] (int from, int to) {
         while (to > from)
         {
             int chunk = monoOut ? juce::jmin (to - from, (int) monoScratch.size()) : to - from;
@@ -753,10 +1004,21 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             from += chunk;
         }
     };
+    auto renderTo = [&] (int from, int to) {
+        if (! modulating)
+            return renderPiece (from, to);
+        while (to > from)
+        {
+            const int piece = juce::jmin (to, from + 64);
+            modulate (from, piece - from);
+            renderPiece (from, piece);
+            from = piece;
+        }
+    };
 
-    // The running pattern adds its own notes to the host's MIDI, so everything downstream (pad
+    // The running row adds its own notes to the host's MIDI, so everything downstream (pad
     // lookup, quantize, voices) treats them like played notes.
-    generatePattern (midi, n, bpm, ppq, playing && hasPpq && bpm > 0.0, c);
+    generateSequence (midi, n, bpm, ppq, playing && hasPpq && bpm > 0.0, c, globalMods);
 
     // Events in time order: pending quantized hits and incoming MIDI.
     int cursor = 0;
@@ -997,6 +1259,31 @@ void FlayrChopProcessor::routeMidi (juce::MidiBuffer& midi)
             midi.addEvent (meta.data, meta.numBytes, meta.samplePosition);
 }
 
+chop::ms::Mods FlayrChopProcessor::readGlobalMods() const
+{
+    chop::ms::Mods m;
+    auto value = [] (const std::atomic<float>* a, float lo, float hi, float fallback) {
+        const float v = a != nullptr ? a->load (std::memory_order_relaxed) : fallback;
+        return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+    };
+    for (size_t o = 0; o < 2; ++o)
+    {
+        auto& osc = o == 0 ? m.lfo : m.random;
+        const auto& r = rawMods[o];
+        osc.wave = o == 0 ? (int) value (r.wave, 0.0f, (float) chop::ms::numWaves - 1.0f, 0.0f) : 0;
+        osc.rateHz = value (r.rate, 0.01f, 40.0f, 2.0f);
+        osc.sync = value (r.sync, 0.0f, 1.0f, 0.0f) >= 0.5f;
+        osc.division = (int) value (r.division, 0.0f, (float) chop::ms::kSyncBeats.size() - 1.0f, 4.0f);
+        osc.smooth = o == 1 ? value (r.smooth, 0.0f, 100.0f, 0.0f) / 100.0f : 0.0f;
+        for (size_t t = 0; t < osc.to.size(); ++t)
+            osc.to[t] = value (r.to[t], -100.0f, 100.0f, 0.0f) / 100.0f;
+        auto& steps = o == 0 ? m.lfoSteps : m.randomSteps;
+        for (size_t t = 0; t < steps.size(); ++t)
+            steps[t] = value (r.steps[t], -100.0f, 100.0f, 0.0f) / 100.0f;
+    }
+    return m;
+}
+
 chop::ms::Controls FlayrChopProcessor::readMultiControls() const
 {
     auto value = [] (const std::atomic<float>* raw, float lo, float hi, float fallback) {
@@ -1013,14 +1300,12 @@ chop::ms::Controls FlayrChopProcessor::readMultiControls() const
     c.bendRange = value (rawMultiBend, 0.0f, 24.0f, 2.0f);
     c.live = value (rawMultiLive, 0.0f, 1.0f, 0.0f) >= 0.5f;
     c.pitch = value (rawMultiPitch, -24.0f, 24.0f, 0.0f);
-    c.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
-    c.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);
     auto& s = c.shape;
     size_t next = 0; // in the order of kMultiShapeIds
     auto shape = [&] (float lo, float hi, float fallback) { return value (rawMultiShape[next++], lo, hi, fallback); };
     auto percent = [&] (float fallback) { return shape (0.0f, 100.0f, fallback) / 100.0f; };
-    s.amp.attackMs = c.attackMs;
-    s.amp.releaseMs = c.releaseMs;
+    s.amp.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
+    s.amp.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);
     s.amp.decayMs = shape (0.0f, 4000.0f, 300.0f);
     s.amp.sustain = percent (100.0f);
     s.cutoff = shape (20.0f, 20000.0f, 20000.0f);
@@ -2055,8 +2340,10 @@ void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
             p.repitch = t.getProperty ("repitch", false);
             p.filter = t.getProperty ("filter", 0.0f);
             p.favorite = t.getProperty ("favorite", false);
-            p.attackMs = t.getProperty ("attack", 1.0f);
-            p.releaseMs = t.getProperty ("release", 40.0f);
+            p.mods = modsFromString (t.getProperty ("mods").toString());
+            p.ownEnv = t.hasProperty ("env");
+            if (p.ownEnv)
+                p.env = envFromString (t.getProperty ("env").toString());
             p.mode = (PadMode) (int) t.getProperty ("mode", (int) Pad {}.mode);
             p.reverse = t.getProperty ("reverse", false);
             p.choke = t.getProperty ("choke", 0);
@@ -3042,6 +3329,7 @@ int renderPadOffline (const Rendered& r, const PadTable& t, const PadRenders* pr
 
     chop::Sampler sampler;
     sampler.prepare (r.sampleRate);
+    sampler.setVoiceControls (1.0f, 1.0, g.shape); // the envelopes, as heard
     chop::Context c;
     c.rendered = &r;
     c.pads = &t;
@@ -3410,8 +3698,10 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
         t.setProperty ("repitch", p.repitch, nullptr);
         t.setProperty ("filter", p.filter, nullptr);
         t.setProperty ("favorite", p.favorite, nullptr);
-        t.setProperty ("attack", p.attackMs, nullptr);
-        t.setProperty ("release", p.releaseMs, nullptr);
+        if (p.ownEnv)
+            t.setProperty ("env", envToString (p.env), nullptr);
+        if (p.mods != chop::ms::Mods {})
+            t.setProperty ("mods", numbersToString (p.mods.values(), chop::ms::Mods {}.values()), nullptr);
         t.setProperty ("mode", (int) p.mode, nullptr);
         t.setProperty ("reverse", p.reverse, nullptr);
         t.setProperty ("choke", p.choke, nullptr);
@@ -3433,9 +3723,10 @@ juce::ValueTree FlayrChopProcessor::buildUiState() const
     ui.setProperty ("selected", selectedPad, nullptr);
     ui.setProperty ("bank", bank, nullptr);
     ui.setProperty ("chopMode", chopModeUI, nullptr);
-    ui.setProperty ("pattern", patternIndex.load(), nullptr);
-    ui.setProperty ("patternRate", patternRate.load(), nullptr);
-    ui.setProperty ("patternGate", (double) patternGate.load(), nullptr);
+    ui.setProperty ("sequence", sequenceToString (getSequence()), nullptr);
+    ui.setProperty ("sequenceRate", sequenceRate.load(), nullptr);
+    ui.setProperty ("sequenceGate", (double) sequenceGate.load(), nullptr);
+    ui.setProperty ("sequencePreset", sequencePreset.load(), nullptr);
     ui.setProperty ("chopCount", chopCountUI, nullptr);
     ui.setProperty ("snap", snapUI, nullptr);
     ui.setProperty ("followMidi", followMidiUI, nullptr);
@@ -3632,10 +3923,11 @@ juce::ValueTree FlayrChopProcessor::cleanSampleState (const juce::ValueTree& s)
         {
             juce::ValueTree pad ("Pad");
             pad.setProperty ("index", i, nullptr);
-            copyProperties (t, pad, { "cue", "end", "gain", "pan", "keyShift", "tape", "stretch", "repitch", "filter", "favorite", "attack", "release",
+            copyProperties (t, pad, { "cue", "end", "gain", "pan", "keyShift", "tape", "stretch", "repitch", "filter", "favorite",
                                       "mode", "reverse", "choke", "stems", "note", "track" },
                             kMaxValueChars);
             copyProperties (t, pad, { "fx" }, 400); // a pad's whole EQ / effects strip in one string
+            copyProperties (t, pad, { "env", "mods" }, 400); // and its envelopes, LFO and random
             out.appendChild (pad, nullptr);
         }
     return out;
@@ -3690,11 +3982,26 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     chopCountUI = juce::jlimit (4, 64, (int) ui.getProperty ("chopCount", 16));
     snapUI = ui.getProperty ("snap", true);
     followMidiUI = ui.getProperty ("followMidi", true); // projects from before the option follow too
-    setPattern ((int) ui.getProperty ("pattern", 0));
-    setPatternRate ((int) ui.getProperty ("patternRate", 1));
+    const auto stepsText = ui.getProperty ("sequence").toString();
+    if (stepsText.isNotEmpty())
     {
-        const double g = (double) ui.getProperty ("patternGate", 0.8);
-        setPatternGate (std::isfinite (g) ? (float) g : 0.8f);
+        setSequence (sequenceFromString (stepsText));
+        sequencePreset.store (juce::jlimit (-1, (int) chop::builtInPatterns().size() - 1, (int) ui.getProperty ("sequencePreset", -1)));
+    }
+    else
+    {
+        // Projects from before the row: the pattern they had, on the pads they had.
+        std::vector<int> savedPads;
+        for (auto pad : root.getChildWithName ("Sample"))
+            if ((double) pad.getProperty ("cue", -1.0) >= 0.0)
+                savedPads.push_back ((int) pad.getProperty ("index", 0));
+        setSequence (chop::presetSequence ((int) ui.getProperty ("pattern", 0), savedPads));
+        sequencePreset.store (juce::jlimit (0, (int) chop::builtInPatterns().size() - 1, (int) ui.getProperty ("pattern", 0)));
+    }
+    setSequenceRate ((int) ui.getProperty ("sequenceRate", ui.getProperty ("patternRate", 1)));
+    {
+        const double g = (double) ui.getProperty ("sequenceGate", ui.getProperty ("patternGate", 0.8));
+        setSequenceGate (std::isfinite (g) ? (float) g : 0.8f);
     }
 
     // Projects saved before the appearance controls existed keep the stock palette.

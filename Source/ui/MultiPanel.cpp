@@ -1130,176 +1130,6 @@ private:
 };
 
 //==============================================================================
-// The instrument's envelopes: on the GLOBAL tab under the pads, as the chopper's own settings are.
-class MultiPanel::EnvelopePage : public juce::Component
-{
-public:
-    explicit EnvelopePage (MultiPanel& p) : owner (p) {}
-    void resized() override { owner.layoutEnvelopes (getLocalBounds()); }
-    void paint (juce::Graphics& g) override
-    {
-        for (const auto& card : cards)
-            drawPanel (g, card, cardRadius, false, &owner.proc.theme);
-    }
-    std::array<juce::Rectangle<int>, 3> cards;
-
-private:
-    MultiPanel& owner;
-};
-
-//==============================================================================
-// An envelope's outline. Its corners can be dragged: attack, decay with sustain, and release.
-class MultiPanel::EnvelopeGraph : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    // ids: attack, decay, sustain, release, and the amount or nullptr
-    EnvelopeGraph (MultiPanel& p, std::array<const char*, 5> ids) : owner (p)
-    {
-        for (size_t i = 0; i < ids.size(); ++i)
-            params[i] = ids[i] != nullptr ? owner.proc.apvts.getParameter (ids[i]) : nullptr;
-        setTooltip ("Drag the corners: attack, then decay and sustain, then release");
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        const auto& theme = owner.proc.theme;
-        const auto r = getLocalBounds().toFloat();
-        g.setColour (theme.panelSunken());
-        g.fillRoundedRectangle (r, 5.0f);
-        const float amount = amountNow();
-        const auto c = corners();
-        const bool used = amount != 0.0f;
-        const auto colour = used ? theme.accent() : dim;
-        const float base = yOf (0.0f);
-        juce::Path line;
-        line.startNewSubPath (area().getX(), base);
-        line.lineTo (c[0]);
-        curve (line, c[0], c[1]);
-        line.lineTo (c[2]);
-        curve (line, c[2], { c[3].x, base });
-        auto fill = line;
-        fill.closeSubPath();
-        g.setColour (colour.withAlpha (0.15f));
-        g.fillPath (fill);
-        g.setColour (colour.withAlpha (used ? 1.0f : 0.5f));
-        g.strokePath (line, juce::PathStrokeType (1.8f));
-        for (int i : { 0, 1, 3 })
-        {
-            const auto dot = juce::Rectangle<float> (8.0f, 8.0f).withCentre (c[(size_t) i]);
-            g.setColour (theme.panelSunken());
-            g.fillEllipse (dot);
-            g.setColour (i == held ? text : colour);
-            g.drawEllipse (dot.reduced (0.5f), 1.6f);
-        }
-        if (! used)
-        {
-            g.setColour (textMid);
-            g.setFont (font (textSmall));
-            g.drawText ("Off: turn up AMOUNT", getLocalBounds().reduced (8, 5), juce::Justification::topRight);
-        }
-    }
-
-    void update() // repaints if anything changed
-    {
-        std::array<float, 5> now {};
-        for (size_t i = 0; i < now.size(); ++i)
-            now[i] = params[i] != nullptr ? params[i]->getValue() : 0.0f;
-        if (now != shown)
-        {
-            shown = now;
-            repaint();
-        }
-    }
-
-    void mouseMove (const juce::MouseEvent& e) override
-    {
-        setMouseCursor (cornerAt (e.position) >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
-    }
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        owner.focusEditor();
-        held = cornerAt (e.position);
-        forHeld ([] (juce::RangedAudioParameter& p) { p.beginChangeGesture(); });
-        repaint();
-    }
-    void mouseDrag (const juce::MouseEvent& e) override
-    {
-        if (held < 0)
-            return;
-        const auto c = corners();
-        const float part = area().getWidth() * 0.25f;
-        const float from = held == 0 ? area().getX() : c[(size_t) held - 1].x;
-        params[held == 0 ? 0 : held == 1 ? 1 : 3]->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, (e.position.x - from) / part));
-        if (held == 1)
-        {
-            const float y = juce::jlimit (0.0f, 1.0f, (area().getBottom() - e.position.y) / area().getHeight());
-            params[2]->setValueNotifyingHost (amountNow() < 0.0f ? 1.0f - y : y);
-        }
-        update();
-    }
-    void mouseUp (const juce::MouseEvent&) override
-    {
-        forHeld ([] (juce::RangedAudioParameter& p) { p.endChangeGesture(); });
-        held = -1;
-        repaint();
-    }
-
-private:
-    juce::Rectangle<float> area() const { return getLocalBounds().toFloat().reduced (10.0f, 9.0f); }
-    float amountNow() const { return params[4] != nullptr ? params[4]->convertFrom0to1 (params[4]->getValue()) : 1.0f; }
-    float yOf (float level) const // a negative amount turns it upside down
-    {
-        return area().getBottom() - area().getHeight() * (amountNow() < 0.0f ? 1.0f - level : level);
-    }
-    // The ends of the attack, the decay, the hold and the release. Each takes up to a quarter.
-    std::array<juce::Point<float>, 4> corners() const
-    {
-        const float part = area().getWidth() * 0.25f, sustain = yOf (params[2]->getValue());
-        std::array<juce::Point<float>, 4> c;
-        c[0] = { area().getX() + part * params[0]->getValue(), yOf (1.0f) };
-        c[1] = { c[0].x + part * params[1]->getValue(), sustain };
-        c[2] = { c[1].x + part, sustain };
-        c[3] = { c[2].x + part * params[3]->getValue(), yOf (0.0f) };
-        return c;
-    }
-    static void curve (juce::Path& p, juce::Point<float> a, juce::Point<float> b)
-    {
-        for (int i = 1; i <= 16; ++i)
-        {
-            const float t = (float) i / 16.0f, left = (std::exp (-4.0f * t) - std::exp (-4.0f)) / (1.0f - std::exp (-4.0f));
-            p.lineTo (a.x + (b.x - a.x) * t, b.y + (a.y - b.y) * left);
-        }
-    }
-    int cornerAt (juce::Point<float> p) const
-    {
-        const auto c = corners();
-        int best = -1;
-        float nearest = 14.0f;
-        for (int i : { 1, 0, 3 })
-            if (const float d = c[(size_t) i].getDistanceFrom (p); d < nearest)
-            {
-                nearest = d;
-                best = i;
-            }
-        return best;
-    }
-    template <typename F>
-    void forHeld (F&& f)
-    {
-        if (held < 0)
-            return;
-        f (*params[held == 0 ? 0 : held == 1 ? 1 : 3]);
-        if (held == 1)
-            f (*params[2]);
-    }
-
-    MultiPanel& owner;
-    std::array<juce::RangedAudioParameter*, 5> params {};
-    std::array<float, 5> shown {};
-    int held = -1;
-};
-
-//==============================================================================
 MultiPanel::MultiPanel (FlayrChopProcessor& p)
     : proc (p), map (std::make_unique<Map> (*this)), list (std::make_unique<List> (*this)), keyboard (std::make_unique<Keyboard> (*this)), wave (std::make_unique<Wave> (*this))
 {
@@ -1439,59 +1269,6 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     liveBtn.setTooltip ("On: SELECT also changes the notes that are sounding, through the samples' SELECT ranges and fades (the 8 nearest). Off: only new notes follow it.");
     liveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msLiveSelect", liveBtn);
 
-    // The envelopes: their knobs, left to right, under a graph each.
-    struct Shaper
-    {
-        size_t card;
-        const char *name, *id, *unit, *tip;
-    };
-    const Shaper shapers[] = {
-        { 0, "ATTACK", "msAttack", " ms", "How long a note takes to reach full level" },
-        { 0, "DECAY", "msDecay", " ms", "How long it then takes to fall to the sustain level" },
-        { 0, "SUSTAIN", "msSustain", " %", "The level it stays at while the key is held" },
-        { 0, "RELEASE", "msRelease", " ms", "How long it takes to fade once the key is let go" },
-        { 0, "VELOCITY", "msVelocity", " %", "How much harder hits are louder: at 0 every hit is as loud" },
-        { 1, "CUTOFF", "msCutoff", " Hz", "Where the filter starts to cut" },
-        { 1, "RESO", "msResonance", " %", "Boosts the sound around the cutoff" },
-        { 1, "AMOUNT", "msFilterEnv", " st", "How far the envelope moves the cutoff, up or down" },
-        { 1, "ATTACK", "msFilterAttack", " ms", "How long the cutoff takes to get there" },
-        { 1, "DECAY", "msFilterDecay", " ms", "How long it then takes to fall to the sustain level" },
-        { 1, "SUSTAIN", "msFilterSustain", " %", "How much of the amount stays while the key is held" },
-        { 1, "RELEASE", "msFilterRelease", " ms", "How long it takes to go back once the key is let go" },
-        { 2, "AMOUNT", "msPitchEnv", " st", "How far the envelope moves the pitch, up or down" },
-        { 2, "ATTACK", "msPitchAttack", " ms", "How long the pitch takes to get there: 0 starts there" },
-        { 2, "DECAY", "msPitchDecay", " ms", "How long it then takes to fall to the sustain level" },
-        { 2, "SUSTAIN", "msPitchSustain", " %", "How much of the amount stays while the key is held" },
-        { 2, "RELEASE", "msPitchRelease", " ms", "How long it takes to go back once the key is let go" },
-        { 2, "WHEEL", "msBend", " st", "How far the keyboard's pitch wheel bends, up and down" },
-    };
-    for (const auto& s : shapers)
-    {
-        auto& knobsOfCard = shapeKnobs[s.card];
-        knobsOfCard.push_back (std::make_unique<Knob>());
-        auto& k = *knobsOfCard.back();
-        setUpKnob (k, s.name);
-        k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, s.id, k.slider);
-        k.slider.setTextValueSuffix (s.unit);
-        k.slider.setTooltip (s.tip);
-        if (juce::String (s.name) == "AMOUNT")
-            k.slider.getProperties().set ("bipolar", true);
-    }
-    graphs[0] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msAttack", "msDecay", "msSustain", "msRelease", nullptr });
-    graphs[1] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msFilterAttack", "msFilterDecay", "msFilterSustain", "msFilterRelease", "msFilterEnv" });
-    graphs[2] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msPitchAttack", "msPitchDecay", "msPitchSustain", "msPitchRelease", "msPitchEnv" });
-    const char* titles[] = { "AMP", "FILTER", "PITCH" };
-    for (size_t i = 0; i < graphs.size(); ++i)
-    {
-        addAndMakeVisible (*graphs[i]);
-        setUpLabel (shapeTitles[i], textBody + 1.0f, true, text);
-        shapeTitles[i].setText (titles[i], juce::dontSendNotification);
-    }
-    addAndMakeVisible (filterType);
-    filterType.setClickingTogglesState (true);
-    filterType.setTooltip ("Low pass takes away the highs, high pass the lows");
-    filterType.onStateChange = [this] { filterType.setButtonText (filterType.getToggleState() ? "HIGH PASS" : "LOW PASS"); };
-    filterTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msHighPass", filterType);
     addAndMakeVisible (monoBtn);
     monoBtn.setClickingTogglesState (true);
     monoBtn.setTooltip ("Poly plays chords. In mono a note cuts the one before it.");
@@ -1538,19 +1315,6 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     addKnob ("VEL OUT", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeOut; }, [] (Zone& z, double v) { z.velocity.fadeOut = (int) v; }, "Velocity fade out: how many steps it takes to fade towards its hardest hit");
     addKnob ("SEL LO", 0, 100, 1, 0, true, [] (const Zone& z) { return z.select.lo * 100.0; }, [=] (Zone& z, double v) { moveLo (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at least here");
     addKnob ("SEL HI", 0, 100, 1, 100, true, [] (const Zone& z) { return z.select.hi * 100.0; }, [=] (Zone& z, double v) { moveHi (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at most here");
-    // They live on the GLOBAL tab.
-    envelopes = std::make_unique<EnvelopePage> (*this);
-    for (size_t i = 0; i < graphs.size(); ++i)
-    {
-        envelopes->addAndMakeVisible (*graphs[i]);
-        envelopes->addAndMakeVisible (shapeTitles[i]);
-        for (auto& k : shapeKnobs[i])
-        {
-            envelopes->addAndMakeVisible (k->slider);
-            envelopes->addAndMakeVisible (k->label);
-        }
-    }
-    envelopes->addAndMakeVisible (filterType);
     showList (proc.multiListView);
     refresh();
 }
@@ -2049,8 +1813,27 @@ ms::Id MultiPanel::zoneOnKey (int note, bool alone) const
     return first;
 }
 
+std::set<int> MultiPanel::representedTracks() const
+{
+    std::set<int> represented;
+    const auto& ins = instrument();
+    for (const auto& z : ins.getModel().zones)
+    {
+        const auto* asset = ms::find (ins.getModel().assets, z.asset);
+        if (asset == nullptr)
+            continue;
+        for (const auto& t : proc.getTracks())
+        {
+            const auto* s = proc.getTrackSample (t.id);
+            if (s != nullptr && s->file.getFullPathName().toStdString() == asset->path)
+                represented.insert (t.id);
+        }
+    }
+    return represented;
+}
+
 // Slices go on the pads' notes that nothing plays yet; the needed pad's goes there whatever does.
-void MultiPanel::bringInChops (int neededPad)
+void MultiPanel::bringInChops (int neededPad, const std::set<int>* onlyTracks)
 {
     if (proc.getSample() == nullptr)
         return;
@@ -2065,6 +1848,8 @@ void MultiPanel::bringInChops (int neededPad)
         const int note = proc.getPadNote (i);
         const bool needed = i == neededPad;
         if (note < 0 || ! (pad.hasCue() || (! anyCue && i == juce::jmax (0, neededPad)))) // without chops, the whole track
+            continue;
+        if (onlyTracks != nullptr && ! needed && onlyTracks->count (pad.track) == 0)
             continue;
         if (zoneOnKey (note, true) != 0 || (! needed && zoneOnKey (note, false) != 0))
             continue;
@@ -2215,10 +2000,28 @@ void MultiPanel::stepStack (int by)
 
 void MultiPanel::startFromChops()
 {
-    if (! instrument().getModel().zones.empty() || ! proc.hasSample())
+    if (! proc.hasSample())
         return;
+    // Every track earns its zones once. The first track's slices are already here when a second
+    // track is chopped beside it, and entering MULTI must not stop at the tracks already shown:
+    // a track with no zones here yet gets its slices brought in, beside the others.
+    const auto represented = representedTracks();
+    std::set<int> missing;
+    for (int i = 0; i < kNumPads; ++i)
+    {
+        const auto pad = proc.getPad (i);
+        const int note = proc.getPadNote (i);
+        if (pad.hasCue() && represented.count (pad.track) == 0 && proc.getPadSample (i) != nullptr && note >= 0
+            && zoneOnKey (note, true) == 0 && zoneOnKey (note, false) == 0)
+            missing.insert (pad.track);
+    }
+    if (missing.empty() && ! represented.empty())
+    {
+        refresh();
+        return;
+    }
     checkpoint();
-    bringInChops (-1);
+    bringInChops (-1, missing.empty() ? nullptr : &missing);
     refresh();
 }
 
@@ -2469,6 +2272,7 @@ void MultiPanel::showDistributeMenu()
     }
     juce::PopupMenu m;
     m.addSectionHeader (selection.size() < 2 ? juce::String ("All samples") : juce::String ((int) zones.size()) + " samples");
+    m.addItem (7, "Keys: one each, from " + noteName (juce::jmin (lo, juce::jmax (0, 128 - (int) zones.size()))) + " up");
     m.addItem (1, "Keys: the whole keyboard");
     m.addItem (2, "Keys: an 88-key piano (" + noteName (21) + " to " + noteName (108) + ")");
     m.addItem (3, "Keys: where they are now (" + noteName (lo) + " to " + noteName (hi) + ")");
@@ -2485,7 +2289,9 @@ void MultiPanel::showDistributeMenu()
                      [panel = juce::Component::SafePointer<MultiPanel> (this), lo, hi] (int choice) {
                          if (panel == nullptr || choice == 0)
                              return;
-                         if (choice == 4)
+                         if (choice == 7)
+                             panel->distributeOneKeyEach (lo);
+                         else if (choice == 4)
                              panel->distributeVelocities();
                          else if (choice >= 5)
                              panel->distributeSelect (choice == 6);
@@ -2522,6 +2328,51 @@ void MultiPanel::distributeKeys (int lo, int hi)
     }
     setZones (zones);
     proc.setStatus ("Spread over " + noteName (lo) + " to " + noteName (hi));
+}
+
+void MultiPanel::distributeOneKeyEach (int from)
+{
+    auto zones = zonesToDistribute();
+    // In the order they are in now, low to high; round-robin partners keep sharing a key.
+    std::vector<size_t> order (zones.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort (order.begin(), order.end(), [&] (size_t a, size_t b) {
+        const auto &x = zones[a], &y = zones[b];
+        return std::tie (x.key.lo, x.root, x.id) < std::tie (y.key.lo, y.root, y.id);
+    });
+    std::map<Id, int> partners; // round robin -> its key
+    int n = 0;
+    std::vector<int> place (zones.size());
+    for (const size_t i : order)
+    {
+        const auto rr = zones[i].roundRobin;
+        if (rr != 0 && partners.count (rr) != 0)
+            place[i] = partners[rr];
+        else
+        {
+            place[i] = n++;
+            if (rr != 0)
+                partners[rr] = place[i];
+        }
+    }
+    if (n == 0)
+        return;
+    if (n > 128)
+    {
+        proc.setStatus ("Too many samples for one key each");
+        return;
+    }
+    const int first = juce::jlimit (0, 128 - n, from);
+    checkpoint();
+    for (size_t i = 0; i < zones.size(); ++i)
+    {
+        const int k = first + place[i];
+        zones[i].key = { k, k, 0, 0 };
+        zones[i].root = k; // each plays at its own pitch on its key
+    }
+    setZones (zones);
+    proc.setStatus ("One key each, " + noteName (first) + " to " + noteName (first + n - 1));
 }
 
 void MultiPanel::distributeVelocities()
@@ -2611,52 +2462,8 @@ std::pair<int, int> MultiPanel::selectPlaceOf (const Zone& zone) const
     return { (int) std::distance (levels.begin(), levels.find (zone.select.lo)), juce::jmax (1, (int) levels.size()) };
 }
 
-juce::Component& MultiPanel::envelopePage() { return *envelopes; }
 
 // Side by side where there is room for every knob, else one above the other: graph on the left, knobs on the right.
-void MultiPanel::layoutEnvelopes (juce::Rectangle<int> area)
-{
-    auto placeKnob = [] (Knob& k, juce::Rectangle<int> cell) {
-        k.label.setBounds (cell.removeFromTop (12));
-        k.slider.setBounds (cell);
-    };
-    int total = 0;
-    for (const auto& k : shapeKnobs)
-        total += (int) k.size();
-    constexpr int knobWidth = 60, spacing = 8;
-    const bool wide = area.getWidth() >= total * knobWidth + 2 * 18 + 24;
-    auto r = area;
-    for (size_t i = 0; i < graphs.size(); ++i)
-    {
-        const int n = (int) shapeKnobs[i].size();
-        auto card = wide ? r.removeFromLeft (i + 1 == graphs.size() ? r.getWidth() : (area.getWidth() - 2 * spacing) * n / total)
-                         : r.removeFromTop (i + 1 == graphs.size() ? r.getHeight() : (area.getHeight() - 2 * spacing) / 3);
-        (wide ? r.removeFromLeft (spacing) : r.removeFromTop (spacing));
-        envelopes->cards[i] = card;
-        auto inner = card.reduced (10, 6);
-        juce::Rectangle<int> row;
-        if (wide)
-        {
-            row = inner.removeFromBottom (72);
-            inner.removeFromBottom (6);
-        }
-        else
-        {
-            row = inner.removeFromRight (juce::jmin (n * knobWidth, inner.getWidth() * 70 / 100));
-            row = row.withSizeKeepingCentre (row.getWidth(), juce::jmin (72, row.getHeight()));
-            inner.removeFromRight (10);
-        }
-        auto head = inner.removeFromTop (22);
-        shapeTitles[i].setBounds (head.removeFromLeft (64));
-        if (i == 1)
-            filterType.setBounds (head.removeFromLeft (92).reduced (0, 1));
-        inner.removeFromTop (4);
-        graphs[i]->setBounds (inner);
-        for (int k = 0; k < n; ++k)
-            placeKnob (*shapeKnobs[i][(size_t) k], { row.getX() + row.getWidth() * k / n, row.getY(), row.getWidth() / n, row.getHeight() });
-    }
-}
-
 void MultiPanel::showList (bool on)
 {
     proc.multiListView = on;
@@ -2925,8 +2732,6 @@ void MultiPanel::tick()
                 heads.push_back ((float) at);
     }
     wave->setHeads (std::move (heads));
-    for (auto& graph : graphs)
-        graph->update();
 
     bool moved = false;
     for (size_t k = 0; k < shownKeys.size(); ++k)
@@ -2956,7 +2761,7 @@ void MultiPanel::resized()
         k.slider.setBounds (cell);
     };
 
-    toolArea = r.removeFromTop (84);
+    toolArea = r.removeFromTop (72);
     auto tools = toolArea.reduced (12, 6);
     auto side = tools.removeFromRight (148).withSizeKeepingCentre (148, 60);
     side = side.withSizeKeepingCentre (side.getWidth(), 28);
@@ -2985,9 +2790,9 @@ void MultiPanel::resized()
     listBtn.setBounds (views);
 
     r.removeFromTop (gap);
-    zoneArea = r.removeFromBottom (juce::jlimit (222, 310, r.getHeight() * 52 / 100));
+    zoneArea = r.removeFromBottom (juce::jlimit (190, 310, r.getHeight() * 52 / 100));
     r.removeFromBottom (gap);
-    auto keyRow = r.removeFromBottom (44);
+    auto keyRow = r.removeFromBottom (38);
     map->setBounds (r);
     list->setBounds (r);
     if (list->isVisible())

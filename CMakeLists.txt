@@ -142,13 +142,14 @@ set(FLAYR_CHOP_SOURCES
     Source/msampler/State.cpp
     Source/ui/Theme.cpp
     Source/ui/AppearancePanel.cpp
+    Source/ui/Envelopes.cpp
     Source/ui/TrackTabs.cpp
     Source/ui/TransportBar.cpp
     Source/ui/AnalysisBar.cpp
     Source/ui/WaveformView.cpp
     Source/ui/PadGrid.cpp
     Source/ui/PadInspector.cpp
-    Source/ui/PatternPanel.cpp
+    Source/ui/StepSequencer.cpp
     Source/ui/EqEditor.cpp
     Source/ui/StemMixer.cpp
     Source/ui/GlobalPanel.cpp

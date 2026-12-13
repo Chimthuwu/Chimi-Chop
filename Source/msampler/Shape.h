@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 
+#include "msampler/Mod.h"
 #include "msampler/Types.h"
 
 // The multisampler's sound shaping, the same for its own voices and for the chopper's when it plays
@@ -29,6 +30,43 @@ struct Shape
 
     // False when it lets everything through, whatever the envelope does.
     bool filters() const { return highPass ? cutoff > 20.5f || filterSemis > 0.0f : cutoff < 19990.0f || filterSemis < 0.0f; }
+
+    // Its 17 numbers in a fixed order, for saving: the amp, filter and pitch envelopes (attack,
+    // decay, sustain, release), cutoff, resonance, high pass, and the two amounts.
+    static constexpr int numValues = 17;
+    std::array<float, numValues> values() const
+    {
+        return { amp.attackMs, amp.decayMs, amp.sustain, amp.releaseMs, filter.attackMs, filter.decayMs, filter.sustain, filter.releaseMs,
+                 pitch.attackMs, pitch.decayMs, pitch.sustain, pitch.releaseMs, cutoff, resonance, highPass ? 1.0f : 0.0f, filterSemis, pitchSemis };
+    }
+    // From those, each within its range; one that isn't a number keeps its default.
+    static Shape fromValues (const std::array<float, numValues>& v)
+    {
+        Shape s;
+        size_t i = 0;
+        auto take = [&] (float& to, float lo, float hi) {
+            const float x = v[i++];
+            if (std::isfinite (x))
+                to = std::clamp (x, lo, hi);
+        };
+        for (auto* e : { &s.amp, &s.filter, &s.pitch })
+        {
+            take (e->attackMs, 0.0f, 4000.0f);
+            take (e->decayMs, 0.0f, 4000.0f);
+            take (e->sustain, 0.0f, 1.0f);
+            take (e->releaseMs, e == &s.amp ? 1.0f : 0.0f, 4000.0f);
+        }
+        take (s.cutoff, 20.0f, 20000.0f);
+        take (s.resonance, 0.0f, 1.0f);
+        float hp = 0.0f;
+        take (hp, 0.0f, 1.0f);
+        s.highPass = hp >= 0.5f;
+        take (s.filterSemis, -96.0f, 96.0f);
+        take (s.pitchSemis, -48.0f, 48.0f);
+        return s;
+    }
+    bool operator== (const Shape& o) const { return values() == o.values(); }
+    bool operator!= (const Shape& o) const { return ! (*this == o); }
 };
 
 // How the multisampler has the chopper play a slice. Positions are parts of the slice, 0 to 1.
@@ -52,8 +90,45 @@ struct PadMix
     float gain = 1.0f, pan = 0.0f; // pan -1..1
     double speed = 1.0;            // its pitch and speed together
     float filter = 0.0f;           // -1 low pass .. 0 off .. 1 high pass, as the chopper's
-    float attackMs = 0.0f, releaseMs = 0.0f;
+    bool ownShape = false;         // the pad's own envelopes, below; otherwise the instrument's
+    Shape shape;
+    Mods mods;                     // its LFO and random
     int choke = 0;                 // 0: none
+};
+
+static_assert (Shape::numValues == kShapeValues, "a note's draws cover every envelope number");
+
+// How far each envelope number may differ, at random, from one note to the next: 0..1 each, in the
+// order of Shape::values(). Times by up to two octaves each way (x4 or /4), the cutoff by four,
+// sustain and resonance by up to their whole range, the amounts by up to 48 and 24 semitones.
+struct ShapeSpread
+{
+    std::array<float, Shape::numValues> amount {};
+
+    bool used() const
+    {
+        return std::any_of (amount.begin(), amount.end(), [] (float a) { return a != 0.0f; });
+    }
+    Shape apply (const Shape& base, const std::array<float, Shape::numValues>& draws) const
+    {
+        auto v = base.values();
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            const float a = amount[i] * draws[i];
+            if (a == 0.0f)
+                continue;
+            switch (i)
+            {
+                case 2: case 6: case 10: case 13: v[i] += a; break;          // sustains, resonance
+                case 12: v[i] *= std::exp2 (a * 4.0f); break;                // cutoff
+                case 14: break;                                             // high pass: not a number
+                case 15: v[i] += a * 48.0f; break;                           // filter amount
+                case 16: v[i] += a * 24.0f; break;                           // pitch amount
+                default: v[i] = std::max (v[i], 1.0f) * std::exp2 (a * 2.0f); // times
+            }
+        }
+        return Shape::fromValues (v);
+    }
 };
 
 // amount 0: every hit is as loud; 1: as loud as its velocity.
@@ -118,7 +193,8 @@ public:
 
     // Before every n samples, a few dozen at most. Returns what to multiply the playing speed by.
     // `bendTo` is where the pitch wheel is, in semitones.
-    double prepare (const Shape& s, int n, double rate, double bendTo = 0.0)
+    // `cutoffSemis` moves the filter's cutoff, from an LFO or random.
+    double prepare (const Shape& s, int n, double rate, double bendTo = 0.0, double cutoffSemis = 0.0)
     {
         bend = bent && std::abs (bendTo - bend) > 1.0e-4 ? bend + (bendTo - bend) * (1.0 - std::exp (-n / (0.005 * rate))) : bendTo;
         bent = true;
@@ -126,10 +202,10 @@ public:
         glide = std::abs (glide) > std::abs (step1) ? glide - step1 : 0.0;
         const float f = filterEnvelope.next (s.filter, n, rate), p = pitchEnvelope.next (s.pitch, n, rate);
         const bool was = filtering;
-        filtering = s.filters();
+        filtering = s.filters() || cutoffSemis != 0.0;
         if (filtering)
         {
-            const double hz = std::clamp ((double) s.cutoff * std::exp2 ((double) (f * s.filterSemis) / 12.0), 20.0, std::min (20000.0, rate * 0.45));
+            const double hz = std::clamp ((double) s.cutoff * std::exp2 (((double) (f * s.filterSemis) + cutoffSemis) / 12.0), 20.0, std::min (20000.0, rate * 0.45));
             const auto to = (float) std::tan (3.14159265358979 * hz / rate);
             if (! was)
             {

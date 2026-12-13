@@ -618,8 +618,8 @@ void envelope()
     Rig t;
     t.zone (constant (0.5f));
     t.publish();
-    t.controls.attackMs = 100.0f;
-    t.controls.releaseMs = 200.0f;
+    t.controls.shape.amp.attackMs = 100.0f;
+    t.controls.shape.amp.releaseMs = 200.0f;
     t.on (60);
     t.run (9600);
     CHECK (std::abs (t.l[2399] - 0.25f) < 0.001f && near (t.l[4900], 0.5f), "attack: %f, %f", t.l[2399], t.l[4900]);
@@ -661,7 +661,7 @@ void ledger()
 {
     Rig t;
     t.zone (constant (0.1f));
-    t.controls.releaseMs = 1.0f;
+    t.controls.shape.amp.releaseMs = 1.0f;
     t.publish();
     auto count = [&] {
         t.run (480);
@@ -715,7 +715,7 @@ void ledger()
     CHECK (count() == 0 && t.player.getLedger().size() == 0, "after the pedal");
 
     // All notes off: held and pedalled notes of one channel, with their release. All sound off: at once.
-    t.controls.releaseMs = 1000.0f;
+    t.controls.shape.amp.releaseMs = 1000.0f;
     pedal (1, true);
     for (const int ch : { 1, 1, 2 })
         t.on (60, 10, ch);
@@ -738,7 +738,7 @@ void ledger()
 
     // A host that never sends note-offs: once the ledger is full of notes that ended long ago, new ones
     // still play, and a late note-off of an old one doesn't end a new one.
-    t.controls.releaseMs = 1.0f;
+    t.controls.shape.amp.releaseMs = 1.0f;
     t.model.zones[0].end = 100;
     t.publish();
     for (int i = 0; i < Ledger::kSize; ++i)
@@ -796,7 +796,7 @@ void stealing()
     for (const double rate : { 48000.0, 96000.0, 192000.0 })
     {
         Rig t (rate);
-        t.controls.releaseMs = 4000.0f;
+        t.controls.shape.amp.releaseMs = 4000.0f;
         const int limit = rate > 96000.0 ? 32 : 64, notes = limit / 8;
         for (int i = 0; i < 8; ++i)
         {
@@ -814,7 +814,7 @@ void stealing()
         CHECK (t.player.getSounding() == limit && t.player.getStolenNotes() == 1, "stealing a released note");
         t.on (20); // five zones, for the oldest held note's eight
         CHECK (t.player.getSounding() == limit - 3 && t.player.getStolenNotes() == 2, "a whole note goes: %d voices", t.player.getSounding());
-        t.controls.releaseMs = 1.0f;
+        t.controls.shape.amp.releaseMs = 1.0f;
         t.off (64); // the stolen one
         t.run (4800);
         CHECK (t.player.getSounding() == limit - 3, "a stolen note's note-off released another");
@@ -887,7 +887,9 @@ void torture()
             z.mute = below (5) == 0;
             t.publish();
         }
-        t.controls = { (float) below (100) / 100.0f, (float) below (101) / 100.0f, (float) (below (481) - 240) / 10.0f, (float) (1 + below (20)), (float) (1 + below (300)) };
+        t.controls = { (float) below (100) / 100.0f, (float) below (101) / 100.0f, (float) (below (481) - 240) / 10.0f };
+        t.controls.shape.amp.attackMs = (float) (1 + below (20));
+        t.controls.shape.amp.releaseMs = (float) (1 + below (300));
         t.controls.live = b / 500 % 2 == 1;
         t.controls.mono = below (20) == 0;
         t.controls.glideMs = below (2) == 0 ? 0.0f : (float) below (500);
@@ -918,7 +920,7 @@ void torture()
         sane = sane && t.player.getSounding() <= kMaxVoices && t.player.getLedger().size() <= Ledger::kSize;
     }
     CHECK (sane && peak > 0.1f && peak < 100.0f && t.player.getStolenNotes() > 0, "peak %f, %d stolen", peak, (int) t.player.getStolenNotes());
-    t.controls.releaseMs = 1.0f;
+    t.controls.shape.amp.releaseMs = 1.0f;
     t.block (64, [&] { t.player.allNotesOff(); }); // one-shots don't end by themselves soon enough
     t.silence();
     CHECK (t.player.idle() && t.player.getLedger().size() == 0, "something went on sounding");
@@ -985,7 +987,7 @@ void editWhileHolding (int edits)
         std::mt19937 rng (3);
         std::array<float, 64> l {}, r {};
         Controls c;
-        c.releaseMs = 1.0f;
+        c.shape.amp.releaseMs = 1.0f;
         bool released = false;
         for (long b = 0; ! quit; ++b)
         {

@@ -6,6 +6,7 @@
 #include "SampleLoader.h"
 
 #include <cstdio>
+#include <set>
 #include <string>
 
 static int failures = 0;
@@ -38,6 +39,40 @@ template <typename F> static void pumpUntil (F done)
     while (! done() && juce::Time::getMillisecondCounterHiRes() - t0 < 5000.0)
         pump (0.02);
     pump (0.1);
+}
+
+// A few seconds of clicks, enough for the loader and the auto-chop.
+static juce::File writeClicks (const juce::File& f, double seconds)
+{
+    const double sr = 48000.0;
+    juce::AudioBuffer<float> buf (2, (int) (seconds * sr));
+    buf.clear();
+    for (int i = 0; i < buf.getNumSamples(); i += 24000)
+        for (int j = 0; j < 200 && i + j < buf.getNumSamples(); ++j)
+            for (int c = 0; c < 2; ++c)
+                buf.setSample (c, i + j, 0.5f * (1.0f - j / 200.0f));
+    f.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (f);
+    auto w = wav.createWriterFor (stream, juce::AudioFormatWriterOptions {}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (16));
+    if (w != nullptr)
+        w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+    return f;
+}
+
+static bool loadWaited (FlayrChopProcessor& proc, const juce::File& f)
+{
+    const auto before = proc.getSample();
+    proc.loadFile (f);
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    while (proc.getSample() == before || proc.getBusy() != FlayrChopProcessor::Busy::None)
+    {
+        if (juce::Time::getMillisecondCounterHiRes() - t0 > 60000.0)
+            return false;
+        pump (0.02);
+    }
+    pump (0.05);
+    return true;
 }
 
 // The pad settings panel's title, read off the editor's components ("PAD A4", or "N PADS").
@@ -238,6 +273,37 @@ int main()
             check (other.followMidiUI == on, std::string ("FOLLOW MIDI ") + (on ? "on" : "off") + " survives save and restore");
         }
         checkBankResize (*ed);
+
+        // Two tracks chopped beside each other: entering MULTI brings in each track's slices,
+        // not only the first track's.
+        if (auto* editor = dynamic_cast<FlayrChopEditor*> (ed.get()))
+        {
+            const auto first = writeClicks (dir.getChildFile ("first.wav"), 5.0);
+            const auto second = writeClicks (dir.getChildFile ("second.wav"), 4.0);
+            auto& panel = editor->getMultiPanel();
+            auto zoneFiles = [&] {
+                std::set<juce::String> names;
+                const auto& model = proc.getMultisampler().getModel();
+                for (const auto& z : model.zones)
+                    for (const auto& a : model.assets)
+                        if (a.id == z.asset)
+                            names.insert (juce::File (juce::String (a.path)).getFileName());
+                return names;
+            };
+            check (loadWaited (proc, first), "multi tracks: the first track loads");
+            panel.startFromChops();
+            pump (0.1);
+            check (loadWaited (proc, second) && proc.getTracks().size() == 2, "multi tracks: the second is beside the first");
+            panel.startFromChops();
+            pump (0.1);
+            const auto files = zoneFiles();
+            check (files.count ("first.wav") > 0 && files.count ("second.wav") > 0,
+                   "MULTI shows both tracks' slices, not only the first track's");
+            const auto zoneCount = proc.getMultisampler().getModel().zones.size();
+            panel.startFromChops();
+            check (zoneCount > 0 && proc.getMultisampler().getModel().zones.size() == zoneCount,
+                   "entering MULTI again adds no duplicate zones");
+        }
         ed.reset();
         pump (0.05);
     }

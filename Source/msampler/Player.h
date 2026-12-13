@@ -24,14 +24,19 @@ struct Controls // of the whole instrument
     float gain = 1.0f;
     float select = 0.0f;    // 0..1; read when a note starts
     float pitch = 0.0f;     // semitones
-    float attackMs = 1.0f, releaseMs = 50.0f;
     float play = 0.0f;      // 0..1: how much further in notes start; read when a note starts
     float velocity = 0.0f;  // 0..1: how much harder hits are louder
     bool mono = false;      // a note cuts the ones before it
     bool live = false;      // select also changes the notes that sound
     float glideMs = 0.0f;   // from the pitch of the note before
     float bendRange = 2.0f; // semitones, of the pitch wheel
-    Shape shape;            // of its amp envelope only the decay and sustain: the rest is above
+    Shape shape;            // its envelopes and filter
+    // From the instrument's LFO and random, every few dozen samples:
+    float cutoffSemis = 0.0f, pan = 0.0f;
+    double bpm = 120.0;     // what synced ones follow
+    bool randomPerNote = false; // each note takes its own value of the instrument's random, below
+    Osc noteRandom;
+    ShapeSpread spread;     // how far each note's envelopes differ
 };
 
 // What the chopper does for the multisampler: it plays the zones that are its slices, and zones on a
@@ -76,6 +81,9 @@ public:
 
     //==============================================================================
     // Each block: begin, then events and render in time order, then end.
+    // Within a block, as the instrument's LFO and random move them.
+    void setControls (const Controls& c) { controls = c; }
+
     void begin (SnapshotChannel& channel, const Controls& c, Chops* chopper = nullptr)
     {
         controls = c;
@@ -197,7 +205,7 @@ public:
     // Channel 0 is every channel. These let go of notes the pedal holds, too.
     void allNotesOff (int channel = 0)
     {
-        forChannel (channel, [this] (Voice& v) { startRelease (v, controls.releaseMs); });
+        forChannel (channel, [this] (Voice& v) { startRelease (v, shapeOf (v).amp.releaseMs); });
     }
     void allSoundOff (int channel = 0)
     {
@@ -228,7 +236,7 @@ public:
     // How long it goes on once every key is up.
     double tailSeconds() const
     {
-        double t = sounding > 0 ? controls.releaseMs / 1000.0 : 0.0;
+        double t = sounding > 0 ? controls.shape.amp.releaseMs / 1000.0 : 0.0;
         for (const auto& v : voices)
             if (v.active() && v.oneShot && ! v.released)
                 t = std::max (t, std::min (30.0, v.head.framesLeft() / (std::max (1.0e-4, v.speed) * rate)));
@@ -262,6 +270,7 @@ private:
         double speed = 1.0; // frames per output sample, without the instrument's pitch
         float weight = 1.0f; // of the note's crossfades and velocity
         bool oneShot = false, live = false;
+        VoiceMods mods; // its pad's LFO and random
         // For Select when it is live:
         SelectRange select;
         float base = 1.0f, now = 1.0f, hit = 1.0f; // the other fades, with Select's, and of the velocity
@@ -378,6 +387,7 @@ private:
     {
         const auto& z = *item.zone;
         v = {};
+        v.mods.restart ((uint32_t) ++modSeed);
         z.audio->pins.fetch_add (1, std::memory_order_relaxed); // the snapshot still owns it: see SnapshotChannel
         v.head = { z.audio, firstFrame (z), z.start, z.end, z.loopStart, z.loopEnd, z.reverse };
         v.oneShot = z.oneShot;
@@ -416,11 +426,18 @@ private:
         setTarget (v, z);
         v.gainL = v.targetL;
         v.gainR = v.targetR;
-        v.step = 1.0 / samples (std::max (controls.attackMs, v.mix.attackMs)); // the pad's own where it is longer
+        v.step = 1.0 / samples (shapeOf (v).amp.attackMs);
         ++sounding;
     }
 
     double samples (float ms) const { return std::max (1.0, (double) ms * 0.001 * rate); }
+    // Its pad's own envelopes, or the instrument's.
+    // With this note's own spread, if there is one.
+    Shape shapeOf (const Voice& v) const
+    {
+        const auto& base = v.mix.ownShape ? v.mix.shape : controls.shape;
+        return controls.spread.used() ? controls.spread.apply (base, v.mods.draws) : base;
+    }
 
     void startRelease (Voice& v, float ms, bool cut = false)
     {
@@ -437,7 +454,7 @@ private:
     {
         for (auto& v : voices)
             if (v.active() && v.trigger == t && ! v.oneShot)
-                startRelease (v, std::max (controls.releaseMs, v.mix.releaseMs));
+                startRelease (v, shapeOf (v).amp.releaseMs);
     }
 
     template <typename Stop>
@@ -502,7 +519,13 @@ private:
                     float *padL = nullptr, *padR = nullptr;
                     const bool toPad = v.pad >= 0 && chops != nullptr && chops->input (v.pad, padL, padR);
                     std::array<float, kEngineChunk> pl {}, pr {};
-                    renderVoice (v, toPad ? pl.data() : l.data(), toPad ? pr.data() : r.data(), n, bend * v.shape.prepare (controls.shape, n, rate, (double) (bends[(size_t) v.channel] * controls.bendRange)), towards (v.gainL, v.targetL), towards (v.gainR, v.targetR));
+                    auto m = v.mods.next (v.mix.mods.used() ? &v.mix.mods : nullptr, controls.randomPerNote ? &controls.noteRandom : nullptr, n, rate, controls.bpm);
+                    m.cutoffSemis += controls.cutoffSemis;
+                    m.pan += controls.pan;
+                    const auto vs = shapeOf (v);
+                    const double speed = v.shape.prepare (vs, n, rate, (double) (bends[(size_t) v.channel] * controls.bendRange + m.pitchSemis), (double) m.cutoffSemis);
+                    renderVoice (v, toPad ? pl.data() : l.data(), toPad ? pr.data() : r.data(), n, bend * speed,
+                                 towards (v.gainL, v.targetL * m.gain * m.left()), towards (v.gainR, v.targetR * m.gain * m.right()));
                     if (toPad)
                         for (int i = 0; i < n; ++i)
                         {
@@ -538,7 +561,8 @@ private:
         // A sample that is cut off before it has died away ends in a short fade, not a click.
         const double fade = std::min (0.002 * rate, (head.end - head.start) / speed * 0.25);
         const bool ending = head.framesLeft() < (fade + n) * speed;
-        const double sustain = controls.shape.amp.sustain, decay = sustain < 1.0 || v.level < 1.0 ? decayRate (controls.shape.amp.decayMs, rate) : 0.0;
+        const auto& vs = shapeOf (v);
+        const double sustain = vs.amp.sustain, decay = sustain < 1.0 || v.level < 1.0 ? decayRate (vs.amp.decayMs, rate) : 0.0;
 
         for (int i = 0; i < n; ++i)
         {
@@ -596,6 +620,7 @@ private:
     uint32_t seenInstrument = 0;
     Controls controls;
     Chops* chops = nullptr; // likewise
+    uint32_t modSeed = 0; // each voice's random starts somewhere else
     int padOffset = 0;      // into its inputs
     float gain = 1.0f, pitch = 0.0f;
     float residualL = 0.0f, residualR = 0.0f, residualDecay = 0.0f;

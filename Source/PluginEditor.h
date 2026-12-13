@@ -61,7 +61,10 @@ public:
     void setPadFxOpen (bool open) { inspector.setFxMode (open); refreshAll(); }
     // Files dropped on a pad of the chopper: they and its slice take turns, in the multisampler.
     void dropOnPad (const juce::StringArray& files, int pad) { addToMulti (files, pad); }
-    void setWorkspaceTab (int tab) { workspace.setTab ((ui::WorkspacePanel::Tab) juce::jlimit (0, 3, tab)); refreshAll(); }
+    void openPadEnvelopes (bool on) { inspector.setEnvMode (on); refreshAll(); }
+    void showModulators (bool on) { globalShaping.showMods (on); padEnvelopes.showMods (on); }
+    void showSpread (bool on) { globalShaping.showSpread (on); }
+    void setWorkspaceTab (int tab) { workspace.setTab ((ui::WorkspacePanel::Tab) juce::jlimit (0, 2, tab)); refreshAll(); }
     // The YouTube panel stands in for the waveform; the snapshot tool uses this too.
     void setYouTubeOpen (bool shouldBeOpen);
     ui::MultiPanel& getMultiPanel() { return multi; }
@@ -81,8 +84,8 @@ private:
     void runChop();
     void applyTheme();
     static juce::File slicesFolder();
-    static juce::File patternsFolder();
-    void dragPattern();
+    static juce::File sequencesFolder();
+    void dragSequence();
     void loadDropped (const juce::File&);
     void openFloatingBank (int);
     void reattachBank (int);
@@ -102,7 +105,6 @@ private:
     ui::EqEditor eqEditor { proc };
     ui::PadInspector inspector { proc, eqEditor };
     ui::GlobalPanel global { proc };
-    ui::PatternPanel patternPanel { proc };
 
     ui::Waveform wave { proc };
     ui::Overview overview { proc, wave };
@@ -111,10 +113,12 @@ private:
     ui::TrackTabs trackTabs { proc };
     ui::YouTubePanel youtubePanel { proc };
     ui::MultiPanel multi { proc };
+    ui::PadEnvelopes padEnvelopes { proc }; // a pad's ENV page
+    ui::GlobalShaping globalShaping { proc }; // the GLOBAL tab's step row, envelopes, LFO and random
     bool multiOpen = false; // follows the selected engine
     bool youtubeOpen = false;
     // Declared after the three sections it hosts, so they outlive it.
-    ui::WorkspacePanel workspace { proc, pads, inspector, eqEditor, patternPanel, global, stems };
+    ui::WorkspacePanel workspace { proc, pads, inspector, eqEditor, global, stems };
     ui::AppearancePanel appearance { proc };
     juce::TooltipWindow tooltips { this };
 

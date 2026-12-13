@@ -102,7 +102,7 @@ std::vector<Scene> scenes()
                        auto set = [&] (int i, auto edit) { auto pad = p.getPad (i); edit (pad); p.setPad (i, pad); };
                        set (0, [] (chop::Pad& x) { x.mode = chop::PadMode::Loop; x.end = x.cue + 0.06; x.gainDb = -4.0f; });
                        set (1, [] (chop::Pad& x) { x.mode = chop::PadMode::Trigger; x.reverse = true; x.pan = -0.6f; });
-                       set (2, [] (chop::Pad& x) { x.filter = -0.5f; x.attackMs = 30.0f; x.releaseMs = 120.0f; x.choke = 1; });
+                       set (2, [] (chop::Pad& x) { x.filter = -0.5f; x.ownEnv = true; x.env.amp.attackMs = 30.0f; x.ownEnv = true; x.env.amp.releaseMs = 120.0f; x.choke = 1; });
                        set (3, [] (chop::Pad& x) { x.filter = 0.4f; x.choke = 1; x.repitch = true; x.keyShift = 0.0f; x.stretch = -25.0f; });
                    },
                    { { 0, on (0) }, { 100, on (1) }, { 2000, on (2) }, { 7000, on (3) }, { 9000, off (0) }, { 14000, off (3) }, { 14000, on (2, 30) }, { 20000, off (2) } } });
@@ -130,9 +130,9 @@ std::vector<Scene> scenes()
                        param (p, "volume", -5.0f);
                        param (p, "filter", -35.0f);
                        param (p, "ott", 60.0f);
-                       param (p, "velocity", 90.0f);
-                       param (p, "attack", 12.0f);
-                       param (p, "release", 80.0f);
+                       param (p, "msVelocity", 90.0f);
+                       param (p, "msAttack", 12.0f);
+                       param (p, "msRelease", 80.0f);
                        param (p, "mono", 0.0f);
                    },
                    { { 0, on (0, 40) }, { 4000, on (3, 127) }, { 12000, off (0) }, { 15000, off (3) } } });
@@ -152,11 +152,11 @@ std::vector<Scene> scenes()
         s.push_back (v);
     }
     {
-        Scene q { "quantize_pattern",
+        Scene q { "quantize_sequence",
                   [] (FlayrChopProcessor& p) {
                       param (p, "quantize", 4.0f);
-                      p.setPattern (1);
-                      p.setPatternRunning (true);
+                      p.applySequencePreset (1);
+                      p.setSequenceRunning (true);
                   },
                   { { 5000, on (4) }, { 11000, off (4) } } };
         q.playhead = true;
@@ -271,7 +271,8 @@ juce::MemoryBlock raw (const juce::AudioBuffer<float>& b)
 void compareFlac (const Scene& s, const juce::AudioBuffer<float>& b, const juce::File& f)
 {
     juce::FlacAudioFormat flac;
-    std::unique_ptr<juce::AudioFormatReader> r (flac.createReaderFor (f.createInputStream().release(), true));
+    std::unique_ptr<juce::InputStream> stream (f.createInputStream());
+    std::unique_ptr<juce::AudioFormatReader> r (stream != nullptr ? flac.createReaderFor (stream.release(), true) : nullptr);
     CHECK (r != nullptr, "%s: no reference %s", s.name, f.getFullPathName().toRawUTF8());
     if (r == nullptr)
         return;

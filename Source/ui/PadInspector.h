@@ -25,7 +25,10 @@ public:
     // (see WorkspacePanel) for its parametric EQ. Pressed again, it brings everything back.
     bool isFxMode() const { return fxMode; }
     void setFxMode (bool);
-    std::function<void()> onFxModeChanged;
+    std::function<void()> onFxModeChanged; // also when the ENV page opens or closes
+    // The ENV button swaps the pad grid for the pad's own amp, filter and pitch envelopes.
+    bool isEnvMode() const { return envMode; }
+    void setEnvMode (bool);
 
     static int minimumHeightForWidth (int width);
     void setRangeAvailable (bool available);
@@ -54,9 +57,9 @@ private:
     class FxToggle : public juce::Button
     {
     public:
-        FxToggle (FlayrChopProcessor& p) : juce::Button ("FX"), proc (p) {}
+        FxToggle (FlayrChopProcessor& p, const juce::String& word = "FX") : juce::Button (word), proc (p) {}
         void paintButton (juce::Graphics&, bool over, bool down) override;
-        bool hasEffects = false; // this pad has an EQ or effect set
+        bool hasEffects = false; // this pad has an EQ or effect set (ENV: its own envelopes)
 
     private:
         FlayrChopProcessor& proc;
@@ -76,7 +79,7 @@ private:
 
     FlayrChopProcessor& proc;
     EqEditor& eq;
-    bool fxMode = false;
+    bool fxMode = false, envMode = false;
     int lastStemCount = -1;
     bool updating = false;
     bool advancedOpen = true;
@@ -86,9 +89,10 @@ private:
     juce::Label title, info;
     juce::TextButton clearBtn { "CLEAR" }, favoriteBtn { "FAVORITE" }, noteBtn { "MIDI" };
 
-    Knob padGain, padPan, padFilter, padAttack, padRelease, padKey, padStretch;
+    Knob padGain, padPan, padFilter, padKey, padStretch;
 
-    FxToggle fxBtn { proc };
+    FxToggle fxBtn { proc }, envBtn { proc, "ENV" };
+    juce::Label envCaption;
     Knob fxDrive, fxCrush, fxChorus, fxDelayMix, fxDelayTime, fxDelayFeedback, fxReverbMix, fxReverbSize;
     juce::Label outCaption, fxCaption;
     juce::ComboBox padOut;
