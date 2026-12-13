@@ -47,7 +47,13 @@ stems you want.
   samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
   view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, play start, one-shot
   and loop (with crossfade, or ping-pong) per sample, and envelopes, glide, pitch wheel and poly or
-  mono for the whole instrument.
+  mono for the whole instrument. It sits above the chopper's pads: every sample goes through a pad's
+  level, pan, filter, choke group, effects and output (the **PAD** knob picks which), and its
+  envelopes are on the **GLOBAL** tab.
+- **Tracks** (in development). Load several samples and each gets a tab above the waveform: chop one,
+  switch, chop the next. Every track's pads keep playing at the project's tempo and key; clicking a
+  pad puts its track back on screen. **+** loads files or opens the multisampler's samples as tracks,
+  and projects and kits keep them all.
 - **Undo and redo.** Every edit is reversible, one step per gesture: a cue drag, a multi-pad knob
   move, an auto-chop or a whole kit load is a single **Cmd/Ctrl+Z** (**Shift+Cmd/Ctrl+Z** redoes).
 - **Kits.** **KIT ▸ Save kit** writes the pad layout (cues, levels, pitch, envelopes, stem masks,
