@@ -5,6 +5,22 @@
 
 namespace ui
 {
+// How a pad looks, wherever it is drawn: the chopper's banks and the multisampler's strip.
+struct PadFace
+{
+    juce::String label, key, note, length, badges;
+    juce::Colour tint;
+    bool filled = false, primary = false, selected = false, hovered = false, focused = false, dropHighlighted = false;
+    bool favorite = false, strongBadges = false;
+    float level = 0.0f;
+    std::function<void (juce::Rectangle<int>)> paintThumbnail;
+};
+void paintPadFace (juce::Graphics&, juce::Rectangle<float>, const PadFace&, const Theme&);
+// Points first to last of an overview, scaled to their own peak.
+void paintPadWave (juce::Graphics&, juce::Rectangle<float>, const Theme&, juce::Colour tint, const std::vector<float>& lows,
+                   const std::vector<float>& highs, int first, int last, bool reverse);
+juce::String padKeyName (int pad); // the computer key that plays it
+
 // One pad. Neutral surface, a slice thumbnail, a restrained identity tint, and live activity while
 // its voice plays. Selection is an accent edge plus a corner marker, so colour is never the only cue.
 class PadCell : public juce::Component

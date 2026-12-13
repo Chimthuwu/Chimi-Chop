@@ -370,6 +370,36 @@ void parse (const juce::ValueTree& t, Model& m, Engine& engine, juce::StringArra
         if (cleared > 0)
             notes.add (juce::String (cleared) + " zone settings pointed at samples or groups that aren't in the project");
     }
+    if (t.hasProperty ("chops"))
+    {
+        Reader r (t, "chops", (size_t) kMaxZones, 2);
+        for (size_t i = 0; i < r.count; ++i)
+        {
+            const auto id = r.id();
+            const int pad = r.small();
+            r.record();
+            if (auto* z = find (m.zones, id))
+            {
+                z->chop = pad;
+                sanitise (*z);
+            }
+        }
+    }
+    if (t.hasProperty ("plays"))
+    {
+        Reader r (t, "plays", (size_t) kMaxZones, 2);
+        for (size_t i = 0; i < r.count; ++i)
+        {
+            const auto id = r.id();
+            const auto play = r.num();
+            r.record();
+            if (auto* z = find (m.zones, id))
+            {
+                z->play = play;
+                sanitise (*z);
+            }
+        }
+    }
     fixNext (m.nextAsset, m.assets);
     fixNext (m.nextZone, m.zones);
     for (int kind = 0; kind < kGroupKinds; ++kind)
@@ -404,6 +434,33 @@ juce::ValueTree encodeState (const Model& m, Engine engine, int quota, int* path
     t.setProperty ("groups", juce::String (writeGroups (m)), nullptr);
     t.setProperty ("zones", juce::String (writeZones (m)), nullptr);
     t.setProperty ("assets", juce::String (writeAssets (m, {})), nullptr);
+    // Apart from the zones, so that their format stays as it is. Left out when there are none.
+    const auto numChops = std::count_if (m.zones.begin(), m.zones.end(), [] (const Zone& z) { return z.chop >= 0; });
+    if (numChops > 0)
+    {
+        Writer chops ((size_t) numChops);
+        for (const auto& z : m.zones)
+            if (z.chop >= 0)
+            {
+                chops.record();
+                chops.num (z.id);
+                chops.num (z.chop);
+            }
+        t.setProperty ("chops", juce::String (chops.text), nullptr);
+    }
+    const auto numPlays = std::count_if (m.zones.begin(), m.zones.end(), [] (const Zone& z) { return z.play >= 0; });
+    if (numPlays > 0)
+    {
+        Writer plays ((size_t) numPlays);
+        for (const auto& z : m.zones)
+            if (z.play >= 0)
+            {
+                plays.record();
+                plays.num (z.id);
+                plays.num (z.play);
+            }
+        t.setProperty ("plays", juce::String (plays.text), nullptr);
+    }
 
     std::set<Id> left;
     int over = stateTextSize (t) - quota;

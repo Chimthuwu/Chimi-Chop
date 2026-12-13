@@ -14,6 +14,173 @@ constexpr int bankNavigationHeight = 26;
 constexpr int bankSpacing = 8;
 } // namespace
 
+juce::String padKeyName (int pad)
+{
+    return juce::String::charToString ((juce::juce_wchar) padKeys[pad % kPadsPerBank]).toUpperCase();
+}
+
+void paintPadWave (juce::Graphics& g, juce::Rectangle<float> area, const Theme& theme, juce::Colour tint, const std::vector<float>& lows,
+                   const std::vector<float>& highs, int a, int e, bool reverse)
+{
+    const int n = (int) juce::jmin (lows.size(), highs.size());
+    const int steps = juce::jlimit (8, 56, area.getWidth() > 0 ? (int) area.getWidth() / 2 : 8);
+
+    // The slice is scaled to its own peak, so quiet material still reads as a waveform instead of a
+    // flat line and every pad thumbnail is legible without lying about relative level.
+    std::array<float, 56> peaks {};
+    float loudest = 0.0f;
+    for (int k = 0; k < steps; ++k)
+    {
+        const int b0 = a + (e - a) * k / steps;
+        const int b1 = juce::jmax (b0 + 1, a + (e - a) * (k + 1) / steps);
+        for (int b = b0; b < b1 && b < n; ++b)
+            peaks[(size_t) k] = juce::jmax (peaks[(size_t) k], juce::jmax (std::abs (lows[(size_t) b]),
+                                                                        std::abs (highs[(size_t) b])));
+        loudest = juce::jmax (loudest, peaks[(size_t) k]);
+    }
+    const float scale = loudest > 1.0e-4f ? 1.0f / loudest : 0.0f;
+
+    juce::Path shape;
+    const float mid = area.getCentreY();
+    const float amp = area.getHeight() * 0.46f;
+    shape.startNewSubPath (area.getX(), mid);
+    for (int k = 0; k < steps; ++k)
+    {
+        const float x = area.getX() + area.getWidth() * (float) k / (float) (steps - 1);
+        shape.lineTo (x, mid - juce::jlimit (0.0f, 1.0f, peaks[(size_t) (reverse ? steps - 1 - k : k)] * scale) * amp);
+    }
+    shape.lineTo (area.getRight(), mid);
+
+    juce::Path filled (shape);
+    filled.lineTo (area.getRight(), mid);
+    filled.lineTo (area.getX(), mid);
+    filled.closeSubPath();
+
+    // The thumbnail keeps the pad's identity but borrows the waveform gradient, so the grid and the
+    // main view read as the same instrument.
+    juce::ColourGradient grad (tint.withAlpha (0.30f), area.getX(), area.getCentreY(),
+                               theme.waveformAt (0.72f).withAlpha (0.18f), area.getRight(), area.getCentreY(),
+                               false);
+    g.setGradientFill (grad);
+    g.fillPath (filled);
+    g.setColour (tint.withAlpha (0.85f));
+    g.strokePath (shape, juce::PathStrokeType (1.0f));
+}
+
+void paintPadFace (juce::Graphics& g, juce::Rectangle<float> b, const PadFace& face, const Theme& theme)
+{
+    const auto tint = face.tint;
+    const bool primary = face.primary, selected = face.selected;
+
+    // Selected pads get a restrained neon halo, not a glowing card.
+    if (primary && theme.glow() > 0.01f)
+    {
+        g.setColour (theme.accent().withAlpha (0.09f * theme.glow()));
+        g.fillRoundedRectangle (b.expanded (1.5f), 7.0f);
+    }
+
+    juce::Colour fill = face.filled ? surfaceRaised : surface;
+    if (face.hovered)
+        fill = fill.brighter (0.05f);
+    g.setColour (fill);
+    g.fillRoundedRectangle (b, 6.0f);
+
+    if (face.filled)
+    {
+        // A restrained identity strip, not a saturated gradient.
+        g.setColour (tint.withAlpha (primary ? 0.85f : 0.45f));
+        g.fillRoundedRectangle (b.withHeight (2.5f).reduced (1.0f, 0.0f), 1.2f);
+    }
+
+    if (face.dropHighlighted)
+    {
+        g.setColour (theme.accent().withAlpha (0.18f));
+        g.fillRoundedRectangle (b, 6.0f);
+    }
+
+    // Live activity: a soft inner lift and a level bar along the bottom.
+    if (face.level > 0.01f)
+    {
+        g.setColour (theme.accent().withAlpha (0.10f * face.level));
+        g.fillRoundedRectangle (b, 6.0f);
+        g.setColour (theme.accent().withAlpha (0.55f * face.level));
+        g.fillRoundedRectangle (b.withTop (b.getBottom() - 2.0f).reduced (2.0f, 0.0f), 1.0f);
+    }
+
+    g.setColour (selected ? theme.accent()
+                          : (face.filled ? theme.border().brighter (0.30f) : theme.border()));
+    g.drawRoundedRectangle (b.reduced (0.5f), 6.0f, primary ? 2.0f : (selected ? 1.5f : 1.0f));
+
+    if (face.focused)
+    {
+        g.setColour (textMid);
+        g.drawRoundedRectangle (b.reduced (3.0f), 4.0f, 1.0f);
+    }
+
+    if (primary)
+    {
+        // A corner marker so selection survives a monochrome display.
+        juce::Path corner;
+        const float m = 9.0f;
+        corner.addTriangle (b.getX() + 1.0f, b.getY() + 1.0f, b.getX() + 1.0f + m, b.getY() + 1.0f,
+                            b.getX() + 1.0f, b.getY() + 1.0f + m);
+        g.setColour (theme.accent());
+        g.fillPath (corner);
+    }
+
+    // Text grows gently with the pad, so metadata stays legible in large banks.
+    const float k = juce::jlimit (1.0f, 1.35f, juce::jmin (b.getWidth() / 70.0f, b.getHeight() / 52.0f));
+    const bool narrow = b.getWidth() < 64.0f;
+    auto inner = b.reduced (narrow ? 5.0f : 8.0f, 5.0f);
+    auto top = inner.removeFromTop (19.0f * k);
+    g.setColour (face.filled ? text : dim);
+    g.setFont (font (13.5f * k, true));
+    g.drawText (face.label, top.removeFromLeft (narrow ? 27.0f : 32.0f * k), juce::Justification::topLeft, false);
+
+    // Keyboard key and MIDI note stack in the corner: both readable, neither competing with the
+    // pad's identity.
+    auto corner = top.removeFromRight (juce::jmax (18.0f, top.getWidth()));
+    g.setFont (font (10.0f * k, true));
+    g.setColour (face.filled ? textMid : dim.withAlpha (0.75f));
+    if (face.key.isNotEmpty())
+        g.drawText (face.key, corner.removeFromTop (11.5f * k), juce::Justification::topRight, false);
+    g.setFont (font (9.5f * k));
+    g.setColour (dim);
+    g.drawText (face.note,
+                corner.removeFromTop (10.5f * k), juce::Justification::topRight, false);
+
+    if (! face.filled)
+    {
+        g.setColour (dim.withAlpha (0.7f));
+        g.setFont (font (11.0f * k));
+        g.drawText ("empty", inner, juce::Justification::bottomLeft, false);
+        return;
+    }
+
+    const auto bottom = inner.removeFromBottom (14.0f * k);
+    if (inner.getHeight() >= 7.0f && face.paintThumbnail)
+        face.paintThumbnail (inner.reduced (0.0f, 1.0f).toNearestInt());
+
+    auto duration = bottom;
+    if (face.favorite)
+    {
+        g.setColour (warn);
+        g.setFont (font (9.0f, true));
+        g.drawText (juce::String::fromUTF8 ("\xe2\x98\x85"), duration.removeFromLeft (11.0f),
+                    juce::Justification::bottomLeft, false);
+    }
+    g.setColour (text);
+    g.setFont (monoFont (11.5f * k, true));
+    g.drawText (face.length, duration.removeFromLeft (narrow ? juce::jmin (36.0f, duration.getWidth()) : 42.0f * k), juce::Justification::bottomLeft, false);
+
+    if (face.badges.isNotEmpty())
+    {
+        g.setColour (face.strongBadges ? theme.accent().withAlpha (0.75f) : dim);
+        g.setFont (font (9.5f * k, true));
+        g.drawText (face.badges, duration, juce::Justification::bottomRight, false);
+    }
+}
+
 PadCell::PadCell (FlayrChopProcessor& p, int absolutePad) : proc (p), pad (absolutePad)
 {
     setWantsKeyboardFocus (true);
@@ -44,49 +211,7 @@ void PadCell::drawThumbnail (juce::Graphics& g, juce::Rectangle<float> area, int
     const double to = juce::jlimit (from, len, end);
     const int a = juce::jlimit (0, n - 1, (int) (from / len * n));
     const int e = juce::jlimit (a + 1, n, (int) (to / len * n));
-    const int steps = juce::jlimit (8, 56, area.getWidth() > 0 ? (int) area.getWidth() / 2 : 8);
-
-    // The slice is scaled to its own peak, so quiet material still reads as a waveform instead of a
-    // flat line and every pad thumbnail is legible without lying about relative level.
-    std::array<float, 56> peaks {};
-    float loudest = 0.0f;
-    for (int k = 0; k < steps; ++k)
-    {
-        const int b0 = a + (e - a) * k / steps;
-        const int b1 = juce::jmax (b0 + 1, a + (e - a) * (k + 1) / steps);
-        for (int b = b0; b < b1 && b < n; ++b)
-            peaks[(size_t) k] = juce::jmax (peaks[(size_t) k], juce::jmax (std::abs (ov.mn[(size_t) b]),
-                                                                        std::abs (ov.mx[(size_t) b])));
-        loudest = juce::jmax (loudest, peaks[(size_t) k]);
-    }
-    const float scale = loudest > 1.0e-4f ? 1.0f / loudest : 0.0f;
-
-    juce::Path shape;
-    const float mid = area.getCentreY();
-    const float amp = area.getHeight() * 0.46f;
-    shape.startNewSubPath (area.getX(), mid);
-    for (int k = 0; k < steps; ++k)
-    {
-        const float x = area.getX() + area.getWidth() * (float) k / (float) (steps - 1);
-        shape.lineTo (x, mid - juce::jlimit (0.0f, 1.0f, peaks[(size_t) (p.reverse ? steps - 1 - k : k)] * scale) * amp);
-    }
-    shape.lineTo (area.getRight(), mid);
-
-    juce::Path filled (shape);
-    filled.lineTo (area.getRight(), mid);
-    filled.lineTo (area.getX(), mid);
-    filled.closeSubPath();
-
-    // The thumbnail keeps the pad's identity but borrows the waveform gradient, so the grid and the
-    // main view read as the same instrument.
-    const auto tint = proc.theme.padColour (sliceIndex);
-    juce::ColourGradient grad (tint.withAlpha (0.30f), area.getX(), area.getCentreY(),
-                               proc.theme.waveformAt (0.72f).withAlpha (0.18f), area.getRight(), area.getCentreY(),
-                               false);
-    g.setGradientFill (grad);
-    g.fillPath (filled);
-    g.setColour (tint.withAlpha (0.85f));
-    g.strokePath (shape, juce::PathStrokeType (1.0f));
+    paintPadWave (g, area, proc.theme, proc.theme.padColour (sliceIndex), ov.mn, ov.mx, a, e, p.reverse);
 }
 
 void PadCell::paintThumbnail (juce::Graphics& g, juce::Rectangle<int> area)
@@ -115,128 +240,34 @@ void PadCell::paintThumbnail (juce::Graphics& g, juce::Rectangle<int> area)
 
 void PadCell::paint (juce::Graphics& g)
 {
-    const int i = index();
-    const auto p = proc.getPad (i);
-    const auto b = getLocalBounds().toFloat().reduced (2.0f);
-    const bool primary = proc.selectedPad == i;
-    const bool selected = proc.isSelected (i) || primary;
-    const bool hovered = isMouseOver (true);
-    const auto tint = proc.theme.padColour (i);
-
-    // Selected pads get a restrained neon halo, not a glowing card.
-    if (primary && proc.theme.glow() > 0.01f)
-    {
-        g.setColour (proc.theme.accent().withAlpha (0.09f * proc.theme.glow()));
-        g.fillRoundedRectangle (b.expanded (1.5f), 7.0f);
-    }
-
-    juce::Colour fill = p.hasCue() ? surfaceRaised : surface;
-    if (hovered)
-        fill = fill.brighter (0.05f);
-    g.setColour (fill);
-    g.fillRoundedRectangle (b, 6.0f);
-
+    const auto p = proc.getPad (pad);
+    PadFace face;
+    face.label = padLabel (pad);
+    if (proc.bank == pad / kPadsPerBank)
+        face.key = padKeyName (pad);
+    face.note = proc.getPadNote (pad) >= 0 ? noteName (proc.getPadNote (pad)) : juce::String ("--");
+    face.tint = proc.theme.padColour (pad);
+    face.filled = p.hasCue();
+    face.primary = proc.selectedPad == pad;
+    face.selected = proc.isSelected (pad) || face.primary;
+    face.hovered = isMouseOver (true);
+    face.focused = hasKeyboardFocus (false);
+    face.dropHighlighted = dropHighlighted;
+    face.level = level;
     if (p.hasCue())
     {
-        // A restrained identity strip, not a saturated gradient.
-        g.setColour (tint.withAlpha (primary ? 0.85f : 0.45f));
-        g.fillRoundedRectangle (b.withHeight (2.5f).reduced (1.0f, 0.0f), 1.2f);
+        face.length = juce::String (proc.padEnd (pad) - p.cue, 2) + "s";
+        face.favorite = p.favorite;
+        if (p.mode == PadMode::Gate) face.badges << "G ";
+        if (p.mode == PadMode::Loop) face.badges << "L ";
+        if (p.reverse) face.badges << "REV ";
+        if (p.repitch) face.badges << "RP ";
+        if (p.stemMask != 0xffffffffu && proc.numStems() > 0) face.badges << "STEM ";
+        face.badges = face.badges.trim();
+        face.strongBadges = p.mode != PadMode::Trigger || p.reverse;
+        face.paintThumbnail = [this, &g] (juce::Rectangle<int> area) { paintThumbnail (g, area); };
     }
-
-    if (dropHighlighted)
-    {
-        g.setColour (proc.theme.accent().withAlpha (0.18f));
-        g.fillRoundedRectangle (b, 6.0f);
-    }
-
-    // Live activity: a soft inner lift and a level bar along the bottom.
-    if (level > 0.01f)
-    {
-        g.setColour (proc.theme.accent().withAlpha (0.10f * level));
-        g.fillRoundedRectangle (b, 6.0f);
-        g.setColour (proc.theme.accent().withAlpha (0.55f * level));
-        g.fillRoundedRectangle (b.withTop (b.getBottom() - 2.0f).reduced (2.0f, 0.0f), 1.0f);
-    }
-
-    g.setColour (selected ? proc.theme.accent()
-                          : (p.hasCue() ? proc.theme.border().brighter (0.30f) : proc.theme.border()));
-    g.drawRoundedRectangle (b.reduced (0.5f), 6.0f, primary ? 2.0f : (selected ? 1.5f : 1.0f));
-
-    if (hasKeyboardFocus (false))
-    {
-        g.setColour (textMid);
-        g.drawRoundedRectangle (b.reduced (3.0f), 4.0f, 1.0f);
-    }
-
-    if (primary)
-    {
-        // A corner marker so selection survives a monochrome display.
-        juce::Path corner;
-        const float m = 9.0f;
-        corner.addTriangle (b.getX() + 1.0f, b.getY() + 1.0f, b.getX() + 1.0f + m, b.getY() + 1.0f,
-                            b.getX() + 1.0f, b.getY() + 1.0f + m);
-        g.setColour (proc.theme.accent());
-        g.fillPath (corner);
-    }
-
-    // Text grows gently with the pad, so metadata stays legible in large banks.
-    const float k = juce::jlimit (1.0f, 1.35f, juce::jmin (b.getWidth() / 70.0f, b.getHeight() / 52.0f));
-    auto inner = b.reduced (8.0f, 5.0f);
-    auto top = inner.removeFromTop (19.0f * k);
-    g.setColour (p.hasCue() ? text : dim);
-    g.setFont (font (13.5f * k, true));
-    g.drawText (padLabel (i), top.removeFromLeft (32.0f * k), juce::Justification::topLeft, false);
-
-    // Keyboard key and MIDI note stack in the corner: both readable, neither competing with the
-    // pad's identity.
-    auto corner = top.removeFromRight (juce::jmax (18.0f, top.getWidth()));
-    const juce::String keyName = juce::String::charToString ((juce::juce_wchar) padKeys[i % kPadsPerBank]).toUpperCase();
-    g.setFont (font (10.0f * k, true));
-    g.setColour (p.hasCue() ? textMid : dim.withAlpha (0.75f));
-    if (proc.bank == i / kPadsPerBank)
-        g.drawText (keyName, corner.removeFromTop (11.5f * k), juce::Justification::topRight, false);
-    g.setFont (font (9.5f * k));
-    g.setColour (dim);
-    g.drawText (proc.getPadNote (i) >= 0 ? noteName (proc.getPadNote (i)) : juce::String ("--"),
-                corner.removeFromTop (10.5f * k), juce::Justification::topRight, false);
-
-    if (! p.hasCue())
-    {
-        g.setColour (dim.withAlpha (0.7f));
-        g.setFont (font (11.0f * k));
-        g.drawText ("empty", inner, juce::Justification::bottomLeft, false);
-        return;
-    }
-
-    const auto bottom = inner.removeFromBottom (14.0f * k);
-    if (inner.getHeight() >= 7.0f)
-        paintThumbnail (g, inner.reduced (0.0f, 1.0f).toNearestInt());
-
-    const double length = proc.padEnd (i) - p.cue;
-    auto duration = bottom;
-    if (p.favorite)
-    {
-        g.setColour (warn);
-        g.setFont (font (9.0f, true));
-        g.drawText (juce::String::fromUTF8 ("\xe2\x98\x85"), duration.removeFromLeft (11.0f),
-                    juce::Justification::bottomLeft, false);
-    }
-    g.setColour (text);
-    g.setFont (monoFont (11.5f * k, true));
-    g.drawText (juce::String (length, 2) + "s", duration.removeFromLeft (42.0f * k), juce::Justification::bottomLeft, false);
-
-    juce::String badges;
-    if (p.mode == PadMode::Gate) badges << "G ";
-    if (p.mode == PadMode::Loop) badges << "L ";
-    if (p.reverse) badges << "REV ";
-    if (p.repitch) badges << "RP ";
-    if (p.stemMask != 0xffffffffu && proc.numStems() > 0) badges << "STEM ";
-    if (badges.isNotEmpty())
-    {
-        g.setColour (p.mode == PadMode::Trigger && ! p.reverse ? dim : proc.theme.accent().withAlpha (0.75f));
-        g.setFont (font (9.5f * k, true));
-        g.drawText (badges.trim(), duration, juce::Justification::bottomRight, false);
-    }
+    paintPadFace (g, getLocalBounds().toFloat().reduced (2.0f), face, proc.theme);
 }
 
 void PadCell::select (bool additive)

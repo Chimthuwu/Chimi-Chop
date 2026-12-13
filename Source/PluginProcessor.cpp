@@ -140,6 +140,9 @@ FlayrChopProcessor::FlayrChopProcessor()
     rawQuantize = apvts.getRawParameterValue ("quantize");
     rawMultiGain = apvts.getRawParameterValue ("msGain");
     rawMultiSelect = apvts.getRawParameterValue ("msSelect");
+    rawMultiPlay = apvts.getRawParameterValue ("msPlay");
+    for (size_t i = 0; i < rawMultiShape.size(); ++i)
+        rawMultiShape[i] = apvts.getRawParameterValue (kMultiShapeIds[i]);
     rawMultiPitch = apvts.getRawParameterValue ("msPitch");
     rawMultiAttack = apvts.getRawParameterValue ("msAttack");
     rawMultiRelease = apvts.getRawParameterValue ("msRelease");
@@ -240,6 +243,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
                                                         AudioParameterFloatAttributes().withLabel ("st")));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msAttack", 2 }, "Multi Attack", NormalisableRange<float> (1.0f, 2000.0f, 0.1f, 0.4f), 1.0f, ms));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msRelease", 2 }, "Multi Release", NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 50.0f, ms));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msPlay", 2 }, "Multi Play Start", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+
+    // Its envelopes and filter, in the order of kMultiShapeIds.
+    const auto semitones = AudioParameterFloatAttributes().withLabel ("st");
+    auto add = [&p] (const char* id, const char* name, NormalisableRange<float> range, float value, const AudioParameterFloatAttributes& a) {
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 2 }, name, range, value, a));
+    };
+    const NormalisableRange<float> times (0.0f, 4000.0f, 0.1f, 0.35f), percent (0.0f, 100.0f, 0.1f);
+    add ("msDecay", "Multi Decay", times, 300.0f, ms);
+    add ("msSustain", "Multi Sustain", percent, 100.0f, pct);
+    add ("msCutoff", "Multi Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.25f), 20000.0f, AudioParameterFloatAttributes().withLabel ("Hz"));
+    add ("msResonance", "Multi Resonance", percent, 0.0f, pct);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msHighPass", 2 }, "Multi High Pass", false));
+    add ("msFilterEnv", "Multi Filter Env", NormalisableRange<float> (-96.0f, 96.0f, 0.1f), 0.0f, semitones);
+    add ("msFilterAttack", "Multi Filter Attack", times, 0.0f, ms);
+    add ("msFilterDecay", "Multi Filter Decay", times, 300.0f, ms);
+    add ("msFilterSustain", "Multi Filter Sustain", percent, 0.0f, pct);
+    add ("msFilterRelease", "Multi Filter Release", times, 50.0f, ms);
+    add ("msPitchEnv", "Multi Pitch Env", NormalisableRange<float> (-48.0f, 48.0f, 0.1f), 0.0f, semitones);
+    add ("msPitchAttack", "Multi Pitch Attack", times, 0.0f, ms);
+    add ("msPitchDecay", "Multi Pitch Decay", times, 100.0f, ms);
+    add ("msPitchSustain", "Multi Pitch Sustain", percent, 0.0f, pct);
+    add ("msPitchRelease", "Multi Pitch Release", times, 50.0f, ms);
     return { p.begin(), p.end() };
 }
 
@@ -636,10 +662,43 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         }
     // Mono hosts: render the stereo pair into channel 0 and a scratch tail, then sum. Chunked so a
     // host block larger than the prepared size can never overrun the scratch buffer.
+    // The multisampler goes first in each chunk: what it plays on pads goes through their effects.
+    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
+    const auto multiControls = readMultiControls();
+    auto chopContext = c; // for the slices it plays: always as pads, whatever the chopper's KEYS says
+    chopContext.g.keysMode = false;
+    struct ChopLink final : chop::ms::Chops
+    {
+        ChopLink (chop::Sampler& s, const Context& ctx) : sampler (s), context (ctx) {}
+        int padOfNote (int note) const override { return context.pads != nullptr ? (int) context.pads->noteToPad[(size_t) note] : -1; }
+        bool play (int pad, int note, int channel, int velocity, double semis, double from) override
+        {
+            if (context.rendered == nullptr || context.rendered->length() == 0 || context.pads == nullptr || ! context.pads->pads[(size_t) pad].hasCue())
+                return false;
+            sampler.noteOn (note, (float) velocity / 127.0f, context, channel, pad, semis, from, true);
+            return true;
+        }
+        bool input (int pad, float*& l, float*& r) override { return sampler.padInput (pad, l, r); }
+        chop::Sampler& sampler;
+        const Context& context;
+    } chopLink (sampler, chopContext);
+    multiPlayer.begin (multisampler.snapshots(), multiControls, multi ? &chopLink : nullptr);
+    sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape);
+
     auto renderTo = [&] (int from, int to) {
         while (to > from)
         {
-            const int chunk = monoOut ? juce::jmin (to - from, (int) monoScratch.size()) : to - from;
+            int chunk = monoOut ? juce::jmin (to - from, (int) monoScratch.size()) : to - from;
+            const bool multiSounds = ! multiPlayer.idle();
+            auto& ml = multiScratch[0];
+            auto& mr = multiScratch[1];
+            if (multiSounds)
+            {
+                chunk = juce::jmin (chunk, (int) ml.size());
+                std::fill_n (ml.data(), chunk, 0.0f);
+                std::fill_n (mr.data(), chunk, 0.0f);
+                multiPlayer.render (ml.data(), mr.data(), chunk);
+            }
             auto buses = busPtrs;
             for (auto& b : buses)
                 if (b.l != nullptr)
@@ -652,6 +711,16 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (monoOut)
                 for (int i = 0; i < chunk; ++i)
                     L[from + i] = 0.5f * (L[from + i] + monoScratch[(size_t) i]);
+            // The rest is added after the chopper's filter, OTT and volume, which are not for it.
+            if (multiSounds)
+                for (int i = 0; i < chunk; ++i)
+                    if (monoOut)
+                        L[from + i] += 0.5f * (ml[(size_t) i] + mr[(size_t) i]);
+                    else
+                    {
+                        L[from + i] += ml[(size_t) i];
+                        R[from + i] += mr[(size_t) i];
+                    }
             from += chunk;
         }
     };
@@ -735,9 +804,29 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             auditionPad (scope.startIndex2 + i);
     }
 
+    // The multisampler's events, merged in by time. Without its engine selected only the pedal matters.
+    const auto& multiEvents = multi ? multiMidi : midi;
+    auto nextMulti = multiEvents.begin();
+    auto playMultiUntil = [&] (int until) {
+        for (; nextMulti != multiEvents.end(); ++nextMulti)
+        {
+            const auto meta = *nextMulti;
+            const int at = juce::jlimit (0, n, meta.samplePosition);
+            if (at > until)
+                return;
+            if (! multi && ! (meta.numBytes == 3 && (meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64))
+                continue;
+            firePendingUntil (at);
+            renderTo (cursor, at);
+            cursor = at;
+            playMultiEvent (meta);
+        }
+    };
+
     for (const auto meta : midi)
     {
         const int at = juce::jlimit (0, n, meta.samplePosition);
+        playMultiUntil (at);
         firePendingUntil (at);
         renderTo (cursor, at);
         cursor = at;
@@ -790,11 +879,10 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                     p = Pending {};
         }
     }
+    playMultiUntil (n);
     firePendingUntil (n);
     renderTo (cursor, n);
-
-    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
-    renderMultisampler (multi ? multiMidi : midi, L, monoOut ? nullptr : R, n);
+    multiPlayer.end (multisampler.snapshots());
 
     // Last line of defence for the host: never hand it NaN, inf or a blast. Anything non-finite is
     // silenced and the filter state (where it would otherwise stick) starts over.
@@ -889,80 +977,70 @@ chop::ms::Controls FlayrChopProcessor::readMultiControls() const
     chop::ms::Controls c;
     c.gain = juce::Decibels::decibelsToGain (value (rawMultiGain, -48.0f, 12.0f, 0.0f), -47.9f);
     c.select = value (rawMultiSelect, 0.0f, 100.0f, 0.0f) / 100.0f;
+    c.play = value (rawMultiPlay, 0.0f, 100.0f, 0.0f) / 100.0f;
     c.pitch = value (rawMultiPitch, -24.0f, 24.0f, 0.0f);
     c.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
     c.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);
+    auto& s = c.shape;
+    size_t next = 0; // in the order of kMultiShapeIds
+    auto shape = [&] (float lo, float hi, float fallback) { return value (rawMultiShape[next++], lo, hi, fallback); };
+    auto percent = [&] (float fallback) { return shape (0.0f, 100.0f, fallback) / 100.0f; };
+    s.amp.attackMs = c.attackMs;
+    s.amp.releaseMs = c.releaseMs;
+    s.amp.decayMs = shape (0.0f, 4000.0f, 300.0f);
+    s.amp.sustain = percent (100.0f);
+    s.cutoff = shape (20.0f, 20000.0f, 20000.0f);
+    s.resonance = percent (0.0f);
+    s.highPass = shape (0.0f, 1.0f, 0.0f) >= 0.5f;
+    s.filterSemis = shape (-96.0f, 96.0f, 0.0f);
+    s.filter.attackMs = shape (0.0f, 4000.0f, 0.0f);
+    s.filter.decayMs = shape (0.0f, 4000.0f, 300.0f);
+    s.filter.sustain = percent (0.0f);
+    s.filter.releaseMs = shape (0.0f, 4000.0f, 50.0f);
+    s.pitchSemis = shape (-48.0f, 48.0f, 0.0f);
+    s.pitch.attackMs = shape (0.0f, 4000.0f, 0.0f);
+    s.pitch.decayMs = shape (0.0f, 4000.0f, 100.0f);
+    s.pitch.sustain = percent (0.0f);
+    s.pitch.releaseMs = shape (0.0f, 4000.0f, 50.0f);
     return c;
 }
 
-// Added after the chopper's filter, OTT and volume, which are not for it. `right` is null in mono.
-void FlayrChopProcessor::renderMultisampler (const juce::MidiBuffer& events, float* left, float* right, int numSamples)
+void FlayrChopProcessor::playMultiEvent (const juce::MidiMessageMetadata& meta)
 {
-    const bool selected = playingEngine == chop::ms::Engine::Multisampler;
-    multiPlayer.begin (multisampler.snapshots(), readMultiControls());
-    int cursor = 0;
-    auto renderUntil = [&] (int to) {
-        while (cursor < to)
-        {
-            if (multiPlayer.idle())
-            {
-                cursor = to;
-                return;
-            }
-            const int n = juce::jmin (to - cursor, (int) multiScratch[0].size());
-            auto* l = multiScratch[0].data();
-            auto* r = multiScratch[1].data();
-            std::fill_n (l, n, 0.0f);
-            std::fill_n (r, n, 0.0f);
-            multiPlayer.render (l, r, n);
-            for (int i = 0; i < n; ++i)
-                if (right != nullptr)
-                {
-                    left[cursor + i] += l[i];
-                    right[cursor + i] += r[i];
-                }
-                else
-                    left[cursor + i] += 0.5f * (l[i] + r[i]);
-            cursor += n;
-        }
-    };
-    for (const auto meta : events)
+    if (meta.numBytes < 2 || meta.data[0] < 0x80 || meta.data[0] >= 0xf0)
+        return;
+    const int kind = meta.data[0] & 0xf0, channel = (meta.data[0] & 0x0f) + 1, a = meta.data[1], b = meta.numBytes > 2 ? meta.data[2] : 0;
+    const bool pedal = kind == 0xb0 && a == 64;
+    if (pedal)
+        multiPlayer.setPedal (channel, b >= 64);
+    else if (kind == 0x90 || kind == 0x80)
     {
-        if (meta.numBytes < 2 || meta.data[0] < 0x80 || meta.data[0] >= 0xf0)
-            continue;
-        const int kind = meta.data[0] & 0xf0, channel = (meta.data[0] & 0x0f) + 1, a = meta.data[1], b = meta.numBytes > 2 ? meta.data[2] : 0;
-        const bool pedal = kind == 0xb0 && a == 64;
-        if (! pedal && ! selected)
-            continue;
-        renderUntil (juce::jlimit (0, numSamples, meta.samplePosition));
-        if (pedal)
-            multiPlayer.setPedal (channel, b >= 64);
-        else if (kind == 0x90 || kind == 0x80)
+        if (kind == 0x90 && b > 0)
+            multiPlayer.noteOn (channel, a, b);
+        else
         {
-            if (kind == 0x90)
-                multiPlayer.noteOn (channel, a, b);
-            else
-                multiPlayer.noteOff (channel, a);
-            if (a < 128)
-                multiKeysDown[(size_t) a].store (kind == 0x90 && b > 0, std::memory_order_relaxed);
+            multiPlayer.noteOff (channel, a);
+            sampler.noteOff (a, channel); // slices are the chopper's voices
         }
-        else if (kind == 0xb0 && a == 120)
-        {
-            multiPlayer.allSoundOff (channel);
-            for (auto& key : multiKeysDown)
-                key.store (false, std::memory_order_relaxed);
-        }
-        else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal is one
-            multiPlayer.setPedal (channel, false);
-        else if (kind == 0xb0 && a == 123)
-        {
-            multiPlayer.allNotesOff (channel);
-            for (auto& key : multiKeysDown)
-                key.store (false, std::memory_order_relaxed);
-        }
+        if (a < 128)
+            multiKeysDown[(size_t) a].store (kind == 0x90 && b > 0, std::memory_order_relaxed);
     }
-    renderUntil (numSamples);
-    multiPlayer.end (multisampler.snapshots());
+    else if (kind == 0xb0 && a == 120)
+    {
+        multiPlayer.allSoundOff (channel);
+        sampler.allNotesOff (channel);
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
+    }
+    else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal is one
+        multiPlayer.setPedal (channel, false);
+    else if (kind == 0xb0 && a == 123)
+    {
+        multiPlayer.allNotesOff (channel);
+        sampler.allNotesOff (channel);
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
+    }
 }
 
 //==============================================================================
@@ -1919,7 +1997,8 @@ void FlayrChopProcessor::timerCallback()
         });
     }
 
-    multisampler.update (rate > 0.0 ? rate : 48000.0, readMultiControls().pitch);
+    const auto multiControls = readMultiControls();
+    multisampler.update (rate > 0.0 ? rate : 48000.0, multiControls.pitch + juce::jmax (0.0f, multiControls.shape.pitchSemis));
 
     drainCueHits();
     followMidiHit();

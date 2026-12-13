@@ -1,11 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 #include "msampler/Dsp.h"
 #include "msampler/Ledger.h"
 #include "msampler/Resolver.h"
+#include "msampler/Shape.h"
 
 // Plays the multisampler: notes to zones to voices. Its voices, notes and levels are its own; it knows
 // nothing of the pads. Audio thread only, everything allocated up front. Framework-free.
@@ -23,6 +25,20 @@ struct Controls // of the whole instrument
     float select = 0.0f;    // 0..1; read when a note starts
     float pitch = 0.0f;     // semitones
     float attackMs = 1.0f, releaseMs = 50.0f;
+    float play = 0.0f;      // 0..1: how much further in notes start; read when a note starts
+    Shape shape;            // of its amp envelope only the decay and sustain: the rest is above
+};
+
+// What the chopper does for the multisampler: it plays the zones that are its slices, and zones on a
+// pad's key go through that pad's effects. Audio thread.
+struct Chops
+{
+    virtual ~Chops() = default;
+    virtual int padOfNote (int note) const = 0; // or -1
+    // False if there is no such slice: the zone then plays its own copy. `semis` is off its own pitch,
+    // `from` (0..1) how far in it starts.
+    virtual bool play (int pad, int note, int channel, int velocity, double semis, double from) = 0;
+    virtual bool input (int pad, float*& left, float*& right) = 0; // false: nowhere to put it
 };
 
 class Player
@@ -53,9 +69,10 @@ public:
 
     //==============================================================================
     // Each block: begin, then events and render in time order, then end.
-    void begin (SnapshotChannel& channel, const Controls& c)
+    void begin (SnapshotChannel& channel, const Controls& c, Chops* chopper = nullptr)
     {
         controls = c;
+        chops = chopper;
         snapshot = channel.begin();
         if (snapshot != nullptr && snapshot->gen != seenGen)
         {
@@ -76,7 +93,9 @@ public:
     }
     void end (SnapshotChannel& channel)
     {
+        showHeads();
         snapshot = nullptr;
+        chops = nullptr;
         channel.end();
     }
 
@@ -103,13 +122,23 @@ public:
             return ledger.silent (trigger);
         while (limit - sounding < r.count) // at most 8, and the limit is never below 32
             steal();
+        bool any = false;
         for (int i = 0; i < r.count; ++i)
+        {
+            const auto& z = *r.items[(size_t) i].zone;
+            if (z.chop >= 0 && chops != nullptr
+                && chops->play (z.chop, note, channel, velocity, (note - z.root) * (double) z.tracking + z.tune, fractionIn (z)))
+                continue;
             for (auto& v : voices)
                 if (! v.active())
                 {
                     start (v, r.items[(size_t) i], note, channel, trigger);
+                    any = true;
                     break;
                 }
+        }
+        if (! any)
+            ledger.silent (trigger);
     }
 
     void noteOff (int channel, int note)
@@ -136,12 +165,16 @@ public:
     }
 
     // Adds to both channels.
+    // Zones on pads go to the chopper's inputs instead, if it has any: at most kMaxPadChunk samples then.
+    static constexpr int kMaxPadChunk = 1024;
     void render (float* left, float* right, int n)
     {
+        padOffset = 0;
         while (n > 0)
         {
             const int len = std::min (n, kEngineChunk);
             renderChunk (left, right, len);
+            padOffset += len;
             left += len;
             right += len;
             n -= len;
@@ -150,6 +183,14 @@ public:
 
     // How long it goes on once every key is up.
     double tailSeconds() const { return sounding > 0 ? controls.releaseMs / 1000.0 : 0.0; }
+
+    // Where its voices are, for display. Any thread.
+    struct ShownHead
+    {
+        std::atomic<Id> zone { 0 }; // 0: none
+        std::atomic<float> frame { 0.0f };
+    };
+    std::array<ShownHead, 8> shownHeads;
 
     int getSounding() const { return sounding; }
     int getVoiceLimit() const { return limit; }
@@ -166,14 +207,37 @@ private:
         Id zone = 0;
         uint32_t instrument = 0; // which one the zone's ID belongs to
         int channel = 0;
+        int pad = -1; // whose effects it goes through
         double speed = 1.0; // frames per output sample, without the instrument's pitch
         float weight = 1.0f; // of the note's crossfades
         float gainL = 0.0f, gainR = 0.0f, targetL = 0.0f, targetR = 0.0f;
         double level = 0.0, step = 0.0; // of the envelope, and its change per sample
-        bool released = false, cut = false;
+        bool released = false, cut = false, decaying = false;
+        VoiceShape shape;
         float lastL = 0.0f, lastR = 0.0f;
         bool active() const { return head.audio != nullptr; }
     };
+
+    void showHeads()
+    {
+        size_t n = 0;
+        if (sounding > 0)
+            for (const auto& v : voices)
+                if (v.active() && n < shownHeads.size())
+                {
+                    shownHeads[n].frame.store ((float) v.head.pos, std::memory_order_relaxed);
+                    shownHeads[n++].zone.store (v.zone, std::memory_order_relaxed);
+                }
+        for (; n < shownHeads.size(); ++n)
+            shownHeads[n].zone.store (0, std::memory_order_relaxed);
+    }
+
+    double firstFrame (const PlayZone& z) const { return playFrom (z.play, z.start, z.end, z.reverse, (double) controls.play); }
+    double fractionIn (const PlayZone& z) const
+    {
+        const double length = std::max (1, z.end - 1 - z.start), at = firstFrame (z);
+        return (z.reverse ? z.end - 1 - at : at - z.start) / length;
+    }
 
     static void setTarget (Voice& v, const PlayZone& z)
     {
@@ -198,11 +262,12 @@ private:
         const auto& z = *item.zone;
         v = {};
         z.audio->pins.fetch_add (1, std::memory_order_relaxed); // the snapshot still owns it: see SnapshotChannel
-        v.head = { z.audio, (double) (z.reverse ? z.end - 1 : z.start), z.start, z.end, z.loopStart, z.loopEnd, z.reverse, false };
+        v.head = { z.audio, firstFrame (z), z.start, z.end, z.loopStart, z.loopEnd, z.reverse, false };
         v.trigger = trigger;
         v.zone = z.id;
         v.instrument = snapshot->instrument;
         v.channel = channel;
+        v.pad = chops != nullptr && z.key.lo == z.key.hi ? chops->padOfNote (note) : -1;
         v.speed = z.audio->decoded->rate / rate * std::exp2 (((note - z.root) * (double) z.tracking + z.tune) / 12.0);
         v.weight = item.weight;
         setTarget (v, z);
@@ -220,6 +285,7 @@ private:
             return;
         v.released = true;
         v.cut = cut;
+        v.shape.release();
         const double quick = -std::max (v.level, 1.0e-6) / samples (ms);
         v.step = v.step < 0.0 ? std::min (v.step, quick) : quick;
     }
@@ -289,7 +355,19 @@ private:
         if (sounding > 0)
             for (auto& v : voices)
                 if (v.active())
-                    renderVoice (v, l.data(), r.data(), n, bend, towards (v.gainL, v.targetL), towards (v.gainR, v.targetR));
+                {
+                    float *padL = nullptr, *padR = nullptr;
+                    const bool toPad = v.pad >= 0 && chops != nullptr && chops->input (v.pad, padL, padR);
+                    std::array<float, kEngineChunk> pl {}, pr {};
+                    renderVoice (v, toPad ? pl.data() : l.data(), toPad ? pr.data() : r.data(), n, bend * v.shape.prepare (controls.shape, n, rate), towards (v.gainL, v.targetL), towards (v.gainR, v.targetR));
+                    if (toPad)
+                        for (int i = 0; i < n; ++i)
+                        {
+                            const float g = gain + gainStep * (float) (i + 1);
+                            padL[padOffset + i] += pl[(size_t) i] * g;
+                            padR[padOffset + i] += pr[(size_t) i] * g;
+                        }
+                }
         for (int i = 0; i < n; ++i)
         {
             l[(size_t) i] += residualL;
@@ -317,22 +395,32 @@ private:
         // A sample that is cut off before it has died away ends in a short fade, not a click.
         const double fade = std::min (0.002 * rate, (head.end - head.start) / speed * 0.25);
         const bool ending = head.framesLeft() < (fade + n) * speed;
+        const double sustain = controls.shape.amp.sustain, decay = sustain < 1.0 || v.level < 1.0 ? decayRate (controls.shape.amp.decayMs, rate) : 0.0;
 
         for (int i = 0; i < n; ++i)
         {
             if (head.finished())
                 return drop (v);
-            v.level += v.step;
+            if (v.decaying && ! v.released)
+            {
+                v.level += (sustain - v.level) * decay;
+                if (sustain <= 0.0 && v.level < 1.0e-4)
+                    return drop (v);
+            }
+            else
+                v.level += v.step;
             if (v.level >= 1.0)
             {
                 v.level = 1.0;
                 v.step = 0.0;
+                v.decaying = true;
             }
             else if (v.released && v.level <= 0.0)
                 return drop (v);
 
             float l, r;
             reader.read (head, l, r);
+            v.shape.process (l, r);
             float e = (float) v.level;
             if (ending)
                 e *= (float) std::min (1.0, head.framesLeft() / (fade * speed));
@@ -360,6 +448,8 @@ private:
     uint64_t seenGen = 0;
     uint32_t seenInstrument = 0;
     Controls controls;
+    Chops* chops = nullptr; // likewise
+    int padOffset = 0;      // into its inputs
     float gain = 1.0f, pitch = 0.0f;
     float residualL = 0.0f, residualR = 0.0f, residualDecay = 0.0f;
     uint64_t stolenNotes = 0, rejectedNotes = 0, droppedZones = 0;

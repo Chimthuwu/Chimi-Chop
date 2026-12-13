@@ -1,4 +1,5 @@
 #include "MultiPanel.h"
+#include "PadGrid.h"
 
 using namespace chop;
 
@@ -114,13 +115,17 @@ public:
         return juce::Rectangle<float>::leftTopRightBottom (xOf (z.key.lo), yOf (z.velocity.hi), xOf (z.key.hi + 1), yOf (z.velocity.lo - 1));
     }
 
-    // Round-robin partners cover the same keys, so each is shown as a slice of the box.
+    // Round-robin partners cover the same keys, as do samples the SELECT knob picks from, so each is
+    // shown as a slice of the box.
     juce::Rectangle<float> sliceOf (const Zone& z) const
     {
-        const auto [turn, turns] = owner.turnOf (z);
-        const auto box = boxOf (z);
-        const float h = box.getHeight() / (float) turns;
-        return box.withY (box.getY() + h * (float) turn).withHeight (h);
+        auto box = boxOf (z);
+        for (const auto& [turn, turns] : { owner.selectPlaceOf (z), owner.turnOf (z) })
+        {
+            const float h = box.getHeight() / (float) turns;
+            box = box.withY (box.getY() + h * (float) turn).withHeight (h);
+        }
+        return box;
     }
 
     void paint (juce::Graphics& g) override
@@ -375,6 +380,376 @@ ms::Id MultiPanel::Map::zoneAt (juce::Point<float> p, bool next, int& edges) con
 }
 
 //==============================================================================
+// Every zone on a row of its own: its name, then its keys (above the keyboard), velocities and share of
+// the SELECT knob as bars. Samples on the same keys, which hide one another in the map, are all in reach.
+class MultiPanel::List : public juce::Component, public juce::SettableTooltipClient, private juce::ScrollBar::Listener
+{
+public:
+    explicit List (MultiPanel& p) : owner (p)
+    {
+        setTooltip ("Click a row to select it, Ctrl or Shift-click for more. Drag a bar to move it, or its ends to resize it; Alt-drag an end to fade it. Drop a sample on a row to add to it.");
+        addAndMakeVisible (bar);
+        bar.setAutoHide (true);
+        bar.addListener (this);
+    }
+
+    juce::Rectangle<int> keyColumn() const { return column (keys); }
+
+    void resized() override
+    {
+        bar.setBounds (getLocalBounds().withTrimmedTop (headerHeight).removeFromRight (barWidth));
+        limitScroll();
+    }
+
+    void update()
+    {
+        limitScroll();
+        repaint();
+    }
+
+    void reveal (Id id)
+    {
+        const int row = rowOfZone (id), page = getHeight() - headerHeight;
+        if (row >= 0)
+            scroll = juce::jlimit (juce::jmax (0, (row + 1) * rowHeight - page), row * rowHeight, scroll);
+        limitScroll();
+    }
+
+    Id zoneAt (juce::Point<int> p) const
+    {
+        const auto& zones = owner.instrument().getModel().zones;
+        const int row = p.y < headerHeight ? -1 : (p.y - headerHeight + scroll) / rowHeight;
+        return juce::isPositiveAndBelow (row, (int) zones.size()) && getLocalBounds().contains (p) ? zones[(size_t) row].id : 0;
+    }
+
+    void setHover (juce::Point<int> p)
+    {
+        const Id now = p.x >= 0 ? zoneAt (p) : 0;
+        const bool in = p.x >= 0;
+        if (now != hover || in != hovering)
+        {
+            hover = now;
+            hovering = in;
+            repaint();
+        }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& theme = owner.proc.theme;
+        const auto accent = theme.accent();
+        const auto& zones = owner.instrument().getModel().zones;
+        g.fillAll (theme.panelSunken());
+        {
+            juce::Graphics::ScopedSaveState clip (g);
+            g.reduceClipRegion (getLocalBounds().withTrimmedTop (headerHeight));
+            const auto keyArea = column (keys).toFloat();
+            for (int k = 0; k <= kKeys; k += 12)
+            {
+                g.setColour (theme.border());
+                g.fillRect (keyArea.getX() + keyArea.getWidth() * (float) k / (float) kKeys, (float) headerHeight, 1.0f, (float) getHeight());
+            }
+            for (size_t i = 0; i < zones.size(); ++i)
+            {
+                const auto row = rowBounds ((int) i);
+                if (row.getBottom() > headerHeight && row.getY() < getHeight())
+                    paintRow (g, zones[i], row);
+            }
+            // Where the knob is now: it plays the bars this line crosses.
+            if (owner.usesSelect() && ! zones.empty())
+            {
+                const auto area = column (selects).toFloat();
+                g.setColour (text);
+                g.fillRect (area.getX() + area.getWidth() * owner.selectValue() - 0.75f, (float) headerHeight, 1.5f,
+                            (float) juce::jmin (getHeight() - headerHeight, (int) zones.size() * rowHeight - scroll));
+            }
+        }
+        g.setColour (theme.panel());
+        g.fillRect (getLocalBounds().removeFromTop (headerHeight));
+        g.setFont (font (textMicro, true));
+        g.setColour (dim);
+        const char* titles[] = { "KEYS", "VELOCITY", "SELECT" };
+        g.drawText ("SAMPLE", juce::Rectangle<int> (10, 0, nameWidth(), headerHeight), juce::Justification::centredLeft);
+        for (int c = 0; c < 3; ++c)
+        {
+            auto head = column ((Column) c).withY (0).withHeight (headerHeight);
+            g.setColour (dim);
+            g.drawText (titles[c], head, juce::Justification::centred);
+            if (c == keys)
+                continue;
+            g.drawText (c == velocities ? "1" : "0", head, juce::Justification::centredLeft);
+            g.drawText (c == velocities ? "127" : "100", head, juce::Justification::centredRight);
+        }
+        g.setColour (theme.border());
+        g.fillRect (0, headerHeight - 1, getWidth(), 1);
+
+        if (zones.empty())
+        {
+            g.setColour (text);
+            g.setFont (font (textTitle, true));
+            g.drawText ("Drop samples here", getLocalBounds(), juce::Justification::centred);
+        }
+        if (hovering)
+        {
+            g.setColour (accent);
+            const int row = rowOfZone (hover);
+            g.drawRect (row >= 0 ? rowBounds (row) : getLocalBounds(), 2);
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto hit = hitAt (e.position);
+        setMouseCursor (hit.edge != whole && hit.bar ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        owner.focusEditor();
+        originals.clear();
+        dragged = false;
+        const auto& zones = owner.instrument().getModel().zones;
+        down = hitAt (e.position);
+        wasSelected = owner.selection.count (down.zone) > 0;
+        if (down.zone == 0)
+        {
+            owner.select (0, false);
+            return;
+        }
+        const int from = rowOfZone (owner.lead), to = rowOfZone (down.zone);
+        if (e.mods.isShiftDown() && from >= 0)
+        {
+            for (int i = juce::jmin (from, to); i <= juce::jmax (from, to); ++i)
+                owner.selection.insert (zones[(size_t) i].id);
+            owner.refresh();
+            return;
+        }
+        if (e.mods.isCommandDown())
+        {
+            owner.select (down.zone, true);
+            return;
+        }
+        if (! wasSelected)
+            owner.select (down.zone, false);
+        else
+        {
+            owner.lead = down.zone;
+            owner.refresh();
+        }
+        if (down.bar)
+            for (auto id : owner.withPartners (true))
+                if (const auto* z = ms::find (zones, id))
+                    originals.push_back (*z);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (originals.empty() || (! dragged && std::abs (e.getDistanceFromDragStartX()) < 3))
+            return;
+        if (! dragged)
+            owner.checkpoint();
+        dragged = true;
+        const double part = e.getDistanceFromDragStartX() / (double) juce::jmax (1, column (down.column).getWidth());
+        auto changed = originals;
+        if (down.column == selects)
+            drag (changed, &Zone::select, (float) (std::round (part * 100.0) / 100.0), 0.0f, 1.0f, 0.01f, e.mods.isAltDown());
+        else if (down.column == velocities)
+            drag (changed, &Zone::velocity, (int) std::lround (part * 127.0), 1, 127, 0, e.mods.isAltDown());
+        else
+        {
+            const int by = drag (changed, &Zone::key, (int) std::lround (part * kKeys), 0, 127, 0, e.mods.isAltDown());
+            if (down.edge == whole)
+                for (auto& z : changed)
+                    z.root = juce::jlimit (0, 127, z.root + by); // as in the map
+        }
+        owner.setZones (changed);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! dragged && down.zone != 0 && wasSelected && ! e.mods.isCommandDown() && ! e.mods.isShiftDown() && owner.selection.size() > 1)
+            owner.select (down.zone, false);
+        originals.clear();
+    }
+
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
+    {
+        scroll -= juce::roundToInt (wheel.deltaY * 160.0f);
+        update();
+    }
+
+private:
+    enum Column { keys, velocities, selects };
+    enum Edge { whole, low, high };
+    struct Hit
+    {
+        Id zone = 0;
+        bool bar = false;
+        Column column = keys;
+        Edge edge = whole;
+    };
+    static constexpr int headerHeight = 18, rowHeight = 21, barWidth = 8;
+
+    int nameWidth() const { return juce::jlimit (130, 220, getWidth() / 6); }
+    juce::Rectangle<int> column (Column c) const
+    {
+        auto r = getLocalBounds().withTrimmedLeft (nameWidth() + 10).withTrimmedRight (barWidth + 4).withTrimmedTop (headerHeight);
+        const int side = juce::jlimit (110, 190, getWidth() / 7);
+        const auto right = r.removeFromRight (side);
+        r.removeFromRight (12);
+        const auto middle = r.removeFromRight (side);
+        r.removeFromRight (12);
+        return c == selects ? right : c == velocities ? middle : r;
+    }
+    juce::Rectangle<int> rowBounds (int row) const { return { 0, headerHeight + row * rowHeight - scroll, getWidth() - barWidth, rowHeight }; }
+    int rowOfZone (Id id) const
+    {
+        const auto& zones = owner.instrument().getModel().zones;
+        for (size_t i = 0; i < zones.size(); ++i)
+            if (zones[i].id == id)
+                return (int) i;
+        return -1;
+    }
+
+    // Low and high edge and the widths of the fades, as parts of the column.
+    static std::array<float, 4> partsOf (const Zone& z, Column c)
+    {
+        if (c == keys)
+            return { (float) z.key.lo / 128.0f, (float) (z.key.hi + 1) / 128.0f, (float) z.key.fadeIn / 128.0f, (float) z.key.fadeOut / 128.0f };
+        if (c == velocities)
+            return { (float) (z.velocity.lo - 1) / 127.0f, (float) z.velocity.hi / 127.0f, (float) z.velocity.fadeIn / 127.0f, (float) z.velocity.fadeOut / 127.0f };
+        return { z.select.lo, z.select.hi, z.select.fadeIn, z.select.fadeOut };
+    }
+    juce::Rectangle<float> barOf (const Zone& z, Column c, juce::Rectangle<int> row) const
+    {
+        const auto area = column (c).toFloat();
+        const auto p = partsOf (z, c);
+        const float from = area.getX() + area.getWidth() * p[0], to = area.getX() + area.getWidth() * p[1];
+        return { from, (float) row.getY() + 2.5f, juce::jmax (3.0f, to - from), (float) row.getHeight() - 5.0f };
+    }
+
+    Hit hitAt (juce::Point<float> p) const
+    {
+        Hit hit;
+        hit.zone = zoneAt (p.toInt());
+        const int row = rowOfZone (hit.zone);
+        if (row < 0)
+            return hit;
+        const auto& z = owner.instrument().getModel().zones[(size_t) row];
+        for (auto c : { keys, velocities, selects })
+        {
+            const auto b = barOf (z, c, rowBounds (row));
+            if (p.x < b.getX() - 4.0f || p.x > b.getRight() + 4.0f)
+                continue;
+            hit.bar = true;
+            hit.column = c;
+            const float grip = juce::jlimit (1.0f, 6.0f, b.getWidth() * 0.3f);
+            hit.edge = p.x < b.getX() + grip ? low : p.x > b.getRight() - grip ? high : whole;
+            break;
+        }
+        return hit;
+    }
+
+    // Returns how far they moved: as a group they stop at the sides.
+    template <typename R, typename V>
+    V drag (std::vector<Zone>& zones, R Zone::* range, V by, V least, V most, V thinnest, bool fade) const
+    {
+        if (down.edge == whole)
+        {
+            for (const auto& z : originals)
+                by = juce::jlimit (least - (z.*range).lo, most - (z.*range).hi, by);
+            for (auto& z : zones)
+            {
+                (z.*range).lo += by;
+                (z.*range).hi += by;
+            }
+            return by;
+        }
+        for (auto& z : zones)
+        {
+            auto& r = z.*range;
+            const V width = r.hi - r.lo;
+            if (fade)
+                (down.edge == low ? r.fadeIn : r.fadeOut) = juce::jlimit (V (0), width, down.edge == low ? r.fadeIn + by : r.fadeOut - by);
+            else if (down.edge == low)
+                r.lo = juce::jlimit (least, juce::jmax (least, r.hi - thinnest), r.lo + by);
+            else
+                r.hi = juce::jlimit (juce::jmin (most, r.lo + thinnest), most, r.hi + by);
+        }
+        return by;
+    }
+
+    void paintRow (juce::Graphics& g, const Zone& z, juce::Rectangle<int> row) const
+    {
+        const auto& theme = owner.proc.theme;
+        const bool selected = owner.selection.count (z.id) > 0;
+        const auto colour = owner.colourOf (z);
+        g.setColour (selected ? theme.accent().withAlpha (0.14f) : juce::Colours::transparentBlack);
+        g.fillRect (row);
+        g.setColour (theme.borderSoft());
+        g.fillRect (row.removeFromBottom (1));
+        g.setColour (colour);
+        g.fillRect (row.withWidth (4));
+        auto name = row.withTrimmedLeft (10).withWidth (nameWidth() - 4);
+        if (z.roundRobin != 0)
+        {
+            const auto [turn, turns] = owner.turnOf (z);
+            g.setColour (theme.accent());
+            g.setFont (font (textMicro, true));
+            g.drawText (juce::String (turn + 1) + "/" + juce::String (turns), name.removeFromRight (26), juce::Justification::centredRight);
+        }
+        g.setColour (z.mute ? dim : selected ? text : textMid);
+        g.setFont (font (textSmall, selected));
+        g.drawText (juce::String::fromUTF8 (z.name.c_str()), name, juce::Justification::centredLeft);
+
+        for (auto c : { keys, velocities, selects })
+        {
+            const auto b = barOf (z, c, row);
+            const auto p = partsOf (z, c);
+            const float all = (float) column (c).getWidth(), in = juce::jmin (p[2] * all, b.getWidth()), out = juce::jmin (p[3] * all, b.getWidth());
+            juce::Path shape;
+            shape.startNewSubPath (b.getX(), b.getBottom());
+            shape.lineTo (b.getX() + in, b.getY());
+            shape.lineTo (juce::jmax (b.getX() + in, b.getRight() - out), b.getY());
+            shape.lineTo (b.getRight(), b.getBottom());
+            shape.closeSubPath();
+            const bool full = p[0] <= 0.0f && p[1] >= 1.0f;
+            g.setColour (colour.withAlpha ((z.mute ? 0.12f : selected ? 0.6f : 0.35f) * (full ? 0.45f : 1.0f)));
+            g.fillPath (shape);
+            g.setColour (colour.withAlpha (full ? 0.35f : 0.9f));
+            g.strokePath (shape, juce::PathStrokeType (1.0f));
+            if (c == keys && z.root >= z.key.lo && z.root <= z.key.hi && z.key.hi > z.key.lo)
+            {
+                g.setColour (danger);
+                g.fillRect ((float) column (keys).getX() + all * ((float) z.root + 0.5f) / 128.0f - 1.0f, b.getY(), 2.0f, b.getHeight());
+            }
+        }
+    }
+
+    void limitScroll()
+    {
+        const int page = juce::jmax (1, getHeight() - headerHeight), all = (int) owner.instrument().getModel().zones.size() * rowHeight;
+        scroll = juce::jlimit (0, juce::jmax (0, all - page), scroll);
+        bar.setRangeLimits (0.0, (double) juce::jmax (all, page), juce::dontSendNotification);
+        bar.setCurrentRange (scroll, page, juce::dontSendNotification);
+        bar.setVisible (all > page);
+    }
+    void scrollBarMoved (juce::ScrollBar*, double start) override
+    {
+        scroll = juce::roundToInt (start);
+        repaint();
+    }
+
+    MultiPanel& owner;
+    juce::ScrollBar bar { true };
+    std::vector<Zone> originals;
+    Hit down;
+    Id hover = 0;
+    int scroll = 0;
+    bool hovering = false, dragged = false, wasSelected = false;
+};
+
+//==============================================================================
 // Every key the same width, so it lines up with the map above it.
 class MultiPanel::Keyboard : public juce::Component, public juce::SettableTooltipClient
 {
@@ -446,7 +821,7 @@ class MultiPanel::Wave : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit Wave (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Drag the start and end in the upper half, the loop in the lower half. Anywhere else, drag up or down to zoom and sideways to move. Double-click shows everything.");
+        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
     }
 
     void paint (juce::Graphics& g) override
@@ -464,11 +839,11 @@ public:
         }
         const auto& file = *audio->decoded;
         follow (*z, file.pcm.frames());
-        const float mid = (float) getHeight() * 0.5f;
+        const float mid = waveHeight() * 0.5f;
         const float scale = waveformDisplayGain (file.overviewMin, file.overviewMax) * mid * 0.95f;
         const double perPixel = viewLen / juce::jmax (1, getWidth());
         const auto colour = owner.colourOf (*z);
-        const float from = xOf (z->start), to = xOf (endOf (*z));
+        const float from = xOf (z->start), to = xOf (endOf (*z)), play = playX (*z);
         const int points = (int) juce::jmin (file.overviewMin.size(), file.overviewMax.size());
         const double perPoint = points > 0 ? (double) frames / points : 1.0;
         const bool coarse = points > 0 && perPixel >= perPoint * 0.5;
@@ -497,19 +872,43 @@ public:
                 }
             }
             const bool inside = (float) x >= from && (float) x <= to;
-            g.setColour (colour.withAlpha (inside ? 0.95f : 0.25f));
-            g.drawVerticalLine (x, juce::jmax (0.0f, mid - hi * scale - 0.5f), juce::jmin ((float) getHeight(), mid - lo * scale + 0.5f));
+            const bool heard = inside && (z->loop || (z->reverse ? (float) x <= play : (float) x >= play));
+            g.setColour (colour.withAlpha (heard ? 0.95f : inside ? 0.5f : 0.25f));
+            g.drawVerticalLine (x, juce::jmax (0.0f, mid - hi * scale - 0.5f), juce::jmin (waveHeight(), mid - lo * scale + 0.5f));
         }
         if (z->loop)
         {
             const float a = xOf (z->loopStart), b = xOf (loopEndOf (*z));
             g.setColour (theme.accent().withAlpha (0.13f));
-            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (a, mid, b, (float) getHeight()));
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (a, mid, b, waveHeight()));
             marker (g, a, theme.accent(), false, true);
             marker (g, b, theme.accent(), false, false);
         }
         marker (g, from, text, true, true);
         marker (g, to, text, true, false);
+
+        // The play start: a flag that points the way it plays, just under the brackets' own.
+        g.setColour (playColour);
+        g.fillRect (z->reverse ? play - 1.5f : play, 0.0f, 1.5f, waveHeight());
+        const float way = z->reverse ? -1.0f : 1.0f;
+        juce::Path flag;
+        flag.addTriangle (play, flagTop, play + way * flagWidth, flagTop + flagHeight * 0.5f, play, flagTop + flagHeight);
+        g.fillPath (flag);
+
+        g.setColour (text.withAlpha (0.85f));
+        for (const float at : heads)
+            g.fillRect (xOf ((int64_t) at) - 0.5f, 0.0f, 1.5f, waveHeight());
+        paintTimes (g, *z, file.rate);
+    }
+
+    // Playing positions in the zone shown.
+    void setHeads (std::vector<float> now)
+    {
+        if (now != heads)
+        {
+            heads = std::move (now);
+            repaint();
+        }
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -549,15 +948,32 @@ public:
         const auto end = endOf (z), loopEnd = loopEndOf (z);
         if (handle == start) z.start = juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, end - gap), at);
         if (handle == finish) z.end = at >= frames ? -1 : juce::jmax<int64_t> (z.start + gap, at);
+        if (handle == playStart)
+        {
+            // The PLAY START knob has already moved the flag on by its share of what is left.
+            const double off = offset(), first = (double) z.start, last = (double) juce::jmax (z.start, end - 1);
+            const double to = z.reverse ? first : last;
+            const double p = off < 0.999 ? ((double) at - off * to) / (1.0 - off) : (z.reverse ? last : first);
+            const bool home = z.reverse ? p >= last - 1.0 : p <= first + 1.0;
+            z.play = home ? -1 : std::llround (juce::jlimit (first, last, p));
+        }
         if (handle == loopStart) z.loopStart = juce::jlimit<int64_t> (z.start, juce::jmax<int64_t> (z.start, loopEnd - gap), at);
         if (handle == loopFinish) z.loopEnd = at >= end ? -1 : juce::jmax<int64_t> (juce::jmax (z.start, z.loopStart) + gap, at);
         owner.setZones ({ z });
     }
 
     void mouseUp (const juce::MouseEvent&) override { handle = none; }
-    void mouseDoubleClick (const juce::MouseEvent&) override
+    void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        shownAsset = 0;
+        if (handleAt (e.position) == playStart)
+        {
+            auto z = *owner.primary();
+            z.play = -1;
+            owner.setZones ({ z });
+            return;
+        }
+        viewStart = 0.0;
+        viewLen = juce::jmax (1.0, (double) frames);
         repaint();
     }
 
@@ -573,16 +989,59 @@ public:
     }
 
 private:
-    enum Handle { none, start, finish, loopStart, loopFinish };
+    enum Handle { none, start, finish, loopStart, loopFinish, playStart };
+    static constexpr float flagTop = 14.0f, flagWidth = 11.0f, flagHeight = 13.0f;
+    static constexpr int timesHeight = 18;
+    const juce::Colour playColour { 0xffffd84a };
+
+    float waveHeight() const { return (float) juce::jmax (1, getHeight() - timesHeight); }
+    double offset() const { return (double) owner.proc.apvts.getRawParameterValue ("msPlay")->load() / 100.0; }
+    float playX (const Zone& z) const { return xOf ((int64_t) ms::playFrom (z.play, z.start, endOf (z), z.reverse, offset())); }
+
+    void paintTimes (juce::Graphics& g, const Zone& z, double rate) const
+    {
+        auto row = getLocalBounds().removeFromBottom (timesHeight);
+        g.setColour (owner.proc.theme.panel());
+        g.fillRect (row);
+        auto seconds = [rate] (double frame) {
+            const double s = frame / juce::jmax (1.0, rate);
+            return s < 1.0 ? juce::String (s * 1000.0, 1) + " ms" : juce::String (s, 2) + " s";
+        };
+        auto item = [&] (const juce::String& name, const juce::String& value, juce::Colour c, bool right) {
+            auto cell = right ? row.removeFromRight (124) : row.removeFromLeft (124);
+            g.setColour (dim);
+            g.setFont (font (textMicro, true));
+            g.drawText (name, cell.removeFromLeft (64), juce::Justification::centredLeft);
+            g.setColour (c);
+            g.setFont (font (textSmall));
+            g.drawText (value, cell, juce::Justification::centredLeft);
+        };
+        item ("PLAY FROM", seconds (ms::playFrom (z.play, z.start, endOf (z), z.reverse, offset())), playColour, false);
+        item ("START", seconds ((double) z.start), text, false);
+        item ("END", seconds ((double) endOf (z)), text, false);
+        if (z.loop)
+        {
+            item ("LOOP END", seconds ((double) loopEndOf (z)), owner.proc.theme.accent(), true);
+            item ("LOOP START", seconds ((double) z.loopStart), owner.proc.theme.accent(), true);
+        }
+    }
 
     void follow (const Zone& z, int length)
     {
-        if (z.asset == shownAsset && length == frames)
+        if (z.id == shownZone && z.asset == shownAsset && length == frames)
             return;
+        shownZone = z.id;
         shownAsset = z.asset;
         frames = length;
         viewStart = 0.0;
         viewLen = juce::jmax (1.0, (double) frames);
+        const double used = (double) (endOf (z) - z.start);
+        if (used > 0.0 && used < 0.6 * viewLen) // a slice of something longer: close up, with a bit around it
+        {
+            viewLen = juce::jmin (viewLen, juce::jmax (64.0, used * 1.3));
+            viewStart = (double) z.start - used * 0.15;
+            clampView();
+        }
     }
     void clampView() { viewStart = juce::jlimit (0.0, juce::jmax (0.0, (double) frames - viewLen), viewStart); }
     float xOf (int64_t frame) const { return (float) (((double) frame - viewStart) / viewLen * getWidth()); }
@@ -594,8 +1053,16 @@ private:
         const auto* z = owner.primary();
         if (z == nullptr || frames <= 0 || z->asset != shownAsset)
             return none;
-        const bool lower = z->loop && p.y > (float) getHeight() * 0.5f;
+        if (p.y >= waveHeight())
+            return none;
+        // The flag itself always wins, so it can be taken off a bracket it sits on.
+        const float play = playX (*z), ahead = (p.x - play) * (z->reverse ? -1.0f : 1.0f);
+        if (p.y >= flagTop - 1.0f && p.y <= flagTop + flagHeight + 1.0f && ahead >= -4.0f && ahead <= flagWidth + 2.0f)
+            return playStart;
+        const bool lower = z->loop && p.y > waveHeight() * 0.5f;
         const float a = std::abs (p.x - xOf (lower ? z->loopStart : z->start)), b = std::abs (p.x - xOf (lower ? loopEndOf (*z) : endOf (*z)));
+        if (std::abs (p.x - play) < juce::jmin (6.0f, a, b))
+            return playStart;
         if (juce::jmin (a, b) > 9.0f)
             return none;
         return a <= b ? (lower ? loopStart : start) : (lower ? loopFinish : finish);
@@ -604,17 +1071,18 @@ private:
     void marker (juce::Graphics& g, float x, juce::Colour c, bool upper, bool opening) const
     {
         x = opening ? x : x - 2.0f;
-        const float h = (float) getHeight();
+        const float h = waveHeight();
         g.setColour (c);
         g.fillRect (x, upper ? 0.0f : h * 0.5f, 2.0f, upper ? h : h * 0.5f);
         g.fillRect (opening ? x : x - 6.0f, upper ? 0.0f : h - 12.0f, 8.0f, 12.0f);
     }
 
     MultiPanel& owner;
-    Id shownAsset = 0;
+    Id shownAsset = 0, shownZone = 0;
     int64_t frames = 0;
     double viewStart = 0.0, viewLen = 1.0, viewLenFrom = 1.0, grabbed = 0.0;
     Handle handle = none;
+    std::vector<float> heads; // frames
 };
 
 //==============================================================================
@@ -648,41 +1116,60 @@ public:
         for (int b = 0; b < kNumBanks; ++b)
         {
             const bool on = b == owner.proc.bank;
-            const auto r = bankCell (b).toFloat().reduced (1.0f);
-            g.setColour (on ? accent.withAlpha (0.25f) : theme.panel());
-            g.fillRoundedRectangle (r, 3.0f);
+            const auto r = bankCell (b).toFloat().reduced (2.0f);
+            g.setColour (on ? accent.withAlpha (0.18f) : surfaceRaised);
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (on ? accent : theme.border());
+            g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
             g.setColour (on ? accent : textMid);
             g.setFont (font (textMeta, true));
             g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + b)), r, juce::Justification::centred);
         }
         for (int i = 0; i < kPadsPerBank; ++i)
+            paintPad (g, i);
+    }
+
+    void paintPad (juce::Graphics& g, int i)
+    {
+        const auto& theme = owner.proc.theme;
+        const int pad = owner.proc.bank * kPadsPerBank + i, padNote = owner.proc.getPadNote (pad);
+        const auto* z = ms::find (owner.instrument().getModel().zones, owner.zoneOnKey (padNote, false));
+        PadFace face;
+        face.label = padLabel (pad);
+        face.key = padKeyName (pad);
+        face.note = padNote >= 0 ? noteName (padNote) : juce::String ("--");
+        face.tint = theme.padColour (pad);
+        face.dropHighlighted = hover == pad;
+        face.level = juce::isPositiveAndBelow (padNote, kKeys) && owner.shownKeys[(size_t) padNote] ? 1.0f : 0.0f;
+        const auto audio = z != nullptr ? owner.instrument().getAudio (z->asset) : nullptr;
+        if (z != nullptr)
         {
-            const int pad = owner.proc.bank * kPadsPerBank + i, note = owner.proc.getPadNote (pad);
-            const auto* z = ms::find (owner.instrument().getModel().zones, owner.zoneOnKey (note, false));
-            const auto r = cellOf (i).toFloat().reduced (1.5f);
-            const bool down = juce::isPositiveAndBelow (note, kKeys) && owner.shownKeys[(size_t) note];
-            const bool chosen = z != nullptr && owner.selection.count (z->id) > 0;
-            const auto colour = z != nullptr ? owner.colourOf (*z) : theme.border();
-            g.setColour (hover == pad ? accent.withAlpha (0.45f) : down ? colour.withAlpha (0.8f) : z != nullptr ? colour.withAlpha (0.25f) : theme.panel());
-            g.fillRoundedRectangle (r, 5.0f);
-            g.setColour (hover == pad ? accent : chosen ? text : colour.withAlpha (0.8f));
-            g.drawRoundedRectangle (r, 5.0f, chosen || hover == pad ? 2.0f : 1.0f);
-            auto inner = r.reduced (5.0f, 4.0f);
-            auto top = inner.removeFromTop (13.0f);
-            g.setFont (font (textSmall, true));
-            g.setColour (text);
-            g.drawText (padLabel (pad), top, juce::Justification::centredLeft);
-            g.setFont (font (textMicro));
-            g.setColour (textMid);
-            g.drawText (note >= 0 ? noteName (note) : juce::String ("-"), top, juce::Justification::centredRight);
-            g.drawText (z != nullptr ? juce::String::fromUTF8 (z->name.c_str()) : juce::String ("empty"), inner.removeFromTop (13.0f), juce::Justification::centredLeft);
-            if (z != nullptr && z->roundRobin != 0)
-            {
-                g.setColour (accent);
-                g.setFont (font (textMicro, true));
-                g.drawText ("RR x" + juce::String (owner.turnOf (*z).second), inner, juce::Justification::centredLeft);
-            }
+            // One sample over many pads: only the pad that was hit is marked.
+            const bool own = z->key.lo == z->key.hi;
+            face.filled = true;
+            face.selected = owner.selection.count (z->id) > 0 && (own || pad == lastPad);
+            face.primary = face.selected && z->id == owner.lead;
+            if (z->loop) face.badges << "L ";
+            else if (z->chop >= 0 && owner.proc.getPad (z->chop).mode == PadMode::Gate) face.badges << "G ";
+            if (z->mute) face.badges << "M ";
+            if (z->reverse) face.badges << "REV ";
+            if (z->roundRobin != 0) face.badges << "x" << owner.turnOf (*z).second;
+            face.badges = face.badges.trim();
+            face.strongBadges = true;
         }
+        if (audio != nullptr && audio->decoded->pcm.frames() > 0)
+        {
+            const auto& file = *audio->decoded;
+            const double frames = file.pcm.frames(), from = juce::jmin ((double) z->start, frames), to = z->end < 0 ? frames : juce::jmin ((double) z->end, frames);
+            face.length = juce::String (juce::jmax (0.0, to - from) / file.rate, 2) + "s";
+            const int n = (int) juce::jmin (file.overviewMin.size(), file.overviewMax.size());
+            if (n > 1)
+                face.paintThumbnail = [&g, &file, &theme, frames, from, to, n, tint = face.tint, reverse = z->reverse] (juce::Rectangle<int> area) {
+                    const int first = juce::jlimit (0, n - 1, (int) (from / frames * n));
+                    paintPadWave (g, area.toFloat(), theme, tint, file.overviewMin, file.overviewMax, first, juce::jlimit (first + 1, n, (int) (to / frames * n)), reverse);
+                };
+        }
+        paintPadFace (g, cellOf (i).toFloat().reduced (2.0f), face, theme);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -701,6 +1188,7 @@ public:
         note = owner.proc.getPadNote (pad);
         if (note < 0)
             return;
+        lastPad = pad;
         owner.play (note, 100);
         owner.select (owner.zoneOnKey (note, false), false);
     }
@@ -725,16 +1213,175 @@ private:
     }
 
     MultiPanel& owner;
-    int hover = -1, note = -1;
+    int hover = -1, note = -1, lastPad = -1;
+};
+
+//==============================================================================
+// An envelope's outline. Its corners can be dragged: attack, decay with sustain, and release.
+class MultiPanel::EnvelopeGraph : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    // ids: attack, decay, sustain, release, and the amount or nullptr
+    EnvelopeGraph (MultiPanel& p, std::array<const char*, 5> ids) : owner (p)
+    {
+        for (size_t i = 0; i < ids.size(); ++i)
+            params[i] = ids[i] != nullptr ? owner.proc.apvts.getParameter (ids[i]) : nullptr;
+        setTooltip ("Drag the corners: attack, then decay and sustain, then release");
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& theme = owner.proc.theme;
+        const auto r = getLocalBounds().toFloat();
+        g.setColour (theme.panelSunken());
+        g.fillRoundedRectangle (r, 5.0f);
+        const float amount = amountNow();
+        const auto c = corners();
+        const bool used = amount != 0.0f;
+        const auto colour = used ? theme.accent() : dim;
+        const float base = yOf (0.0f);
+        juce::Path line;
+        line.startNewSubPath (area().getX(), base);
+        line.lineTo (c[0]);
+        curve (line, c[0], c[1]);
+        line.lineTo (c[2]);
+        curve (line, c[2], { c[3].x, base });
+        auto fill = line;
+        fill.closeSubPath();
+        g.setColour (colour.withAlpha (0.15f));
+        g.fillPath (fill);
+        g.setColour (colour.withAlpha (used ? 1.0f : 0.5f));
+        g.strokePath (line, juce::PathStrokeType (1.8f));
+        for (int i : { 0, 1, 3 })
+        {
+            const auto dot = juce::Rectangle<float> (8.0f, 8.0f).withCentre (c[(size_t) i]);
+            g.setColour (theme.panelSunken());
+            g.fillEllipse (dot);
+            g.setColour (i == held ? text : colour);
+            g.drawEllipse (dot.reduced (0.5f), 1.6f);
+        }
+        if (! used)
+        {
+            g.setColour (textMid);
+            g.setFont (font (textSmall));
+            g.drawText ("Off: turn up AMOUNT", getLocalBounds().reduced (8, 5), juce::Justification::topRight);
+        }
+    }
+
+    void update() // repaints if anything changed
+    {
+        std::array<float, 5> now {};
+        for (size_t i = 0; i < now.size(); ++i)
+            now[i] = params[i] != nullptr ? params[i]->getValue() : 0.0f;
+        if (now != shown)
+        {
+            shown = now;
+            repaint();
+        }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (cornerAt (e.position) >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        owner.focusEditor();
+        held = cornerAt (e.position);
+        forHeld ([] (juce::RangedAudioParameter& p) { p.beginChangeGesture(); });
+        repaint();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (held < 0)
+            return;
+        const auto c = corners();
+        const float part = area().getWidth() * 0.25f;
+        const float from = held == 0 ? area().getX() : c[(size_t) held - 1].x;
+        params[held == 0 ? 0 : held == 1 ? 1 : 3]->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, (e.position.x - from) / part));
+        if (held == 1)
+        {
+            const float y = juce::jlimit (0.0f, 1.0f, (area().getBottom() - e.position.y) / area().getHeight());
+            params[2]->setValueNotifyingHost (amountNow() < 0.0f ? 1.0f - y : y);
+        }
+        update();
+    }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        forHeld ([] (juce::RangedAudioParameter& p) { p.endChangeGesture(); });
+        held = -1;
+        repaint();
+    }
+
+private:
+    juce::Rectangle<float> area() const { return getLocalBounds().toFloat().reduced (10.0f, 9.0f); }
+    float amountNow() const { return params[4] != nullptr ? params[4]->convertFrom0to1 (params[4]->getValue()) : 1.0f; }
+    float yOf (float level) const // a negative amount turns it upside down
+    {
+        return area().getBottom() - area().getHeight() * (amountNow() < 0.0f ? 1.0f - level : level);
+    }
+    // The ends of the attack, the decay, the hold and the release. Each takes up to a quarter.
+    std::array<juce::Point<float>, 4> corners() const
+    {
+        const float part = area().getWidth() * 0.25f, sustain = yOf (params[2]->getValue());
+        std::array<juce::Point<float>, 4> c;
+        c[0] = { area().getX() + part * params[0]->getValue(), yOf (1.0f) };
+        c[1] = { c[0].x + part * params[1]->getValue(), sustain };
+        c[2] = { c[1].x + part, sustain };
+        c[3] = { c[2].x + part * params[3]->getValue(), yOf (0.0f) };
+        return c;
+    }
+    static void curve (juce::Path& p, juce::Point<float> a, juce::Point<float> b)
+    {
+        for (int i = 1; i <= 16; ++i)
+        {
+            const float t = (float) i / 16.0f, left = (std::exp (-4.0f * t) - std::exp (-4.0f)) / (1.0f - std::exp (-4.0f));
+            p.lineTo (a.x + (b.x - a.x) * t, b.y + (a.y - b.y) * left);
+        }
+    }
+    int cornerAt (juce::Point<float> p) const
+    {
+        const auto c = corners();
+        int best = -1;
+        float nearest = 14.0f;
+        for (int i : { 1, 0, 3 })
+            if (const float d = c[(size_t) i].getDistanceFrom (p); d < nearest)
+            {
+                nearest = d;
+                best = i;
+            }
+        return best;
+    }
+    template <typename F>
+    void forHeld (F&& f)
+    {
+        if (held < 0)
+            return;
+        f (*params[held == 0 ? 0 : held == 1 ? 1 : 3]);
+        if (held == 1)
+            f (*params[2]);
+    }
+
+    MultiPanel& owner;
+    std::array<juce::RangedAudioParameter*, 5> params {};
+    std::array<float, 5> shown {};
+    int held = -1;
 };
 
 //==============================================================================
 MultiPanel::MultiPanel (FlayrChopProcessor& p)
-    : proc (p), map (std::make_unique<Map> (*this)), keyboard (std::make_unique<Keyboard> (*this)), wave (std::make_unique<Wave> (*this)),
+    : proc (p), map (std::make_unique<Map> (*this)), list (std::make_unique<List> (*this)), keyboard (std::make_unique<Keyboard> (*this)), wave (std::make_unique<Wave> (*this)),
       strip (std::make_unique<PadStrip> (*this))
 {
     typedNotes.fill (-1);
     addAndMakeVisible (*map);
+    addChildComponent (*list);
+    for (auto* b : { &mapBtn, &listBtn })
+    {
+        addAndMakeVisible (*b);
+        b->setTooltip (b == &mapBtn ? "Show the samples as boxes over the keyboard" : "Show every sample on its own row, with its keys, velocities and share of the SELECT knob");
+        b->onClick = [this, b] { showList (b == &listBtn); };
+    }
     addAndMakeVisible (*keyboard);
     addAndMakeVisible (*wave);
     addAndMakeVisible (*strip);
@@ -755,6 +1402,10 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
         deleteSelected();
     };
 
+    addAndMakeVisible (distributeBtn);
+    distributeBtn.setTooltip ("Give the selected samples equal key or velocity ranges (all samples if none are selected)");
+    distributeBtn.onClick = [this] { showDistributeMenu(); };
+
     auto setUpLabel = [this] (juce::Label& l, float size, bool bold, juce::Colour c) {
         addAndMakeVisible (l);
         l.setFont (font (size, bold));
@@ -773,6 +1424,7 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     importMode.addItem ("Split by velocity", (int) ImportMode::VelocitySplit);
     importMode.addItem ("Layer (all together)", (int) ImportMode::Layers);
     importMode.addItem ("Round robin (take turns)", (int) ImportMode::RoundRobin);
+    importMode.addItem ("Select (the knob picks one)", (int) ImportMode::Select);
     importMode.setSelectedId ((int) ImportMode::NamesC3, juce::dontSendNotification);
     importMode.setTooltip ("Where new samples go. Files without a note in their name get one key each.");
 
@@ -795,21 +1447,95 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     setUpToggle (loopBtn, &Zone::loop, "Repeat the loop while the note is held: set it in the waveform's lower half");
     setUpToggle (muteBtn, &Zone::mute, "Silence this zone");
     setUpToggle (soloBtn, &Zone::solo, "Hear only soloed zones");
+    for (auto [b, by] : { std::pair<juce::TextButton*, int> { &prevBtn, -1 }, { &nextBtn, 1 } })
+    {
+        addAndMakeVisible (*b);
+        b->setTooltip ("The other samples on the same keys: each has its own start, end, loop and knobs");
+        b->onClick = [this, by] { stepStack (by); };
+    }
     addAndMakeVisible (turnsBtn);
     turnsBtn.setTooltip ("The selected zones take turns, one a note, on the keys of the last one clicked. Click again to split them up.");
     turnsBtn.onClick = [this] { toggleRoundRobin(); };
 
-    const std::pair<const char*, const char*> params[] = { { "VOLUME", "msGain" }, { "SELECT", "msSelect" }, { "PITCH", "msPitch" },
-                                                           { "ATTACK", "msAttack" }, { "RELEASE", "msRelease" } };
-    const char* units[] = { " dB", " %", " st", " ms", " ms" };
+    const std::pair<const char*, const char*> params[] = { { "VOLUME", "msGain" }, { "PLAY START", "msPlay" }, { "SELECT", "msSelect" }, { "PITCH", "msPitch" } };
+    const char* units[] = { " dB", " %", " %", " st" };
     for (size_t i = 0; i < controls.size(); ++i)
     {
         setUpKnob (controls[i], params[i].first);
         controls[i].attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, params[i].second, controls[i].slider);
         controls[i].slider.setTextValueSuffix (units[i]);
     }
-    controls[1].slider.setTooltip ("Moves between zones by their Select range");
-    controls[2].slider.getProperties().set ("bipolar", true);
+    controls[playKnob].slider.setTooltip ("Moves every sample's play start from its yellow flag towards its end. Automate it to scan through samples.");
+    controls[playKnob].slider.onValueChange = [this] { wave->repaint(); };
+    controls[selectKnob].slider.setTooltip ("Picks which of the samples on a key plays. To set it up: DISTRIBUTE, then Select; or drop a sample on another and choose Select. Automate it to switch samples.");
+    controls[selectKnob].slider.onValueChange = [this] {
+        // Turned by hand, the editor shows what it picks.
+        if (const auto* z = primary(); z != nullptr && usesSelect() && controls[selectKnob].slider.isMouseButtonDown() && ! isPicked (*z))
+            for (auto id : stackOf (*z))
+                if (const auto* other = ms::find (instrument().getModel().zones, id); other != nullptr && isPicked (*other))
+                {
+                    select (id, false);
+                    break;
+                }
+        list->repaint();
+        strip->repaint();
+    };
+    controls[3].slider.getProperties().set ("bipolar", true);
+
+    // The envelopes: their knobs, left to right, under a graph each.
+    struct Shaper
+    {
+        size_t card;
+        const char *name, *id, *unit, *tip;
+    };
+    const Shaper shapers[] = {
+        { 0, "ATTACK", "msAttack", " ms", "How long a note takes to reach full level" },
+        { 0, "DECAY", "msDecay", " ms", "How long it then takes to fall to the sustain level" },
+        { 0, "SUSTAIN", "msSustain", " %", "The level it stays at while the key is held" },
+        { 0, "RELEASE", "msRelease", " ms", "How long it takes to fade once the key is let go" },
+        { 1, "CUTOFF", "msCutoff", " Hz", "Where the filter starts to cut" },
+        { 1, "RESO", "msResonance", " %", "Boosts the sound around the cutoff" },
+        { 1, "AMOUNT", "msFilterEnv", " st", "How far the envelope moves the cutoff, up or down" },
+        { 1, "ATTACK", "msFilterAttack", " ms", "How long the cutoff takes to get there" },
+        { 1, "DECAY", "msFilterDecay", " ms", "How long it then takes to fall to the sustain level" },
+        { 1, "SUSTAIN", "msFilterSustain", " %", "How much of the amount stays while the key is held" },
+        { 1, "RELEASE", "msFilterRelease", " ms", "How long it takes to go back once the key is let go" },
+        { 2, "AMOUNT", "msPitchEnv", " st", "How far the envelope moves the pitch, up or down" },
+        { 2, "ATTACK", "msPitchAttack", " ms", "How long the pitch takes to get there: 0 starts there" },
+        { 2, "DECAY", "msPitchDecay", " ms", "How long it then takes to fall to the sustain level" },
+        { 2, "SUSTAIN", "msPitchSustain", " %", "How much of the amount stays while the key is held" },
+        { 2, "RELEASE", "msPitchRelease", " ms", "How long it takes to go back once the key is let go" },
+    };
+    for (const auto& s : shapers)
+    {
+        auto& knobsOfCard = shapeKnobs[s.card];
+        knobsOfCard.push_back (std::make_unique<Knob>());
+        auto& k = *knobsOfCard.back();
+        setUpKnob (k, s.name);
+        k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, s.id, k.slider);
+        k.slider.setTextValueSuffix (s.unit);
+        k.slider.setTooltip (s.tip);
+        if (juce::String (s.name) == "AMOUNT")
+            k.slider.getProperties().set ("bipolar", true);
+    }
+    graphs[0] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msAttack", "msDecay", "msSustain", "msRelease", nullptr });
+    graphs[1] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msFilterAttack", "msFilterDecay", "msFilterSustain", "msFilterRelease", "msFilterEnv" });
+    graphs[2] = std::make_unique<EnvelopeGraph> (*this, std::array<const char*, 5> { "msPitchAttack", "msPitchDecay", "msPitchSustain", "msPitchRelease", "msPitchEnv" });
+    const char* titles[] = { "AMP", "FILTER", "PITCH" };
+    for (size_t i = 0; i < graphs.size(); ++i)
+    {
+        addAndMakeVisible (*graphs[i]);
+        setUpLabel (shapeTitles[i], textBody + 1.0f, true, text);
+        shapeTitles[i].setText (titles[i], juce::dontSendNotification);
+    }
+    addAndMakeVisible (filterType);
+    filterType.setClickingTogglesState (true);
+    filterType.setTooltip ("Low pass takes away the highs, high pass the lows");
+    filterType.onStateChange = [this] { filterType.setButtonText (filterType.getToggleState() ? "HIGH PASS" : "LOW PASS"); };
+    filterTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msHighPass", filterType);
+    addAndMakeVisible (envelopesBtn);
+    envelopesBtn.setTooltip ("The amp, filter and pitch envelopes of the whole instrument, slices included");
+    envelopesBtn.onClick = [this] { showEnvelopes (! proc.multiEnvelopeView); };
 
     auto moveLo = [] (auto& r, auto v) { r.lo = v; r.hi = juce::jmax (r.hi, v); };
     auto moveHi = [] (auto& r, auto v) { r.hi = v; r.lo = juce::jmin (r.lo, v); };
@@ -836,8 +1562,10 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     addKnob ("KEY FADE R", 0, 127, 1, 0, true, [] (const Zone& z) { return z.key.fadeOut; }, [] (Zone& z, double v) { z.key.fadeOut = (int) v; }, "Fades out over this many keys");
     addKnob ("VEL FADE L", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeIn; }, [] (Zone& z, double v) { z.velocity.fadeIn = (int) v; }, "Fades in over this many velocities");
     addKnob ("VEL FADE H", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeOut; }, [] (Zone& z, double v) { z.velocity.fadeOut = (int) v; }, "Fades out over this many velocities");
-    addKnob ("SELECT LO", 0, 100, 1, 0, true, [] (const Zone& z) { return z.select.lo * 100.0; }, [=] (Zone& z, double v) { moveLo (z.select, (float) (v / 100.0)); }, "Plays while the Select knob is at least here");
-    addKnob ("SELECT HI", 0, 100, 1, 100, true, [] (const Zone& z) { return z.select.hi * 100.0; }, [=] (Zone& z, double v) { moveHi (z.select, (float) (v / 100.0)); }, "Plays while the Select knob is at most here");
+    addKnob ("SELECT LO", 0, 100, 1, 0, true, [] (const Zone& z) { return z.select.lo * 100.0; }, [=] (Zone& z, double v) { moveLo (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at least here");
+    addKnob ("SELECT HI", 0, 100, 1, 100, true, [] (const Zone& z) { return z.select.hi * 100.0; }, [=] (Zone& z, double v) { moveHi (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at most here");
+    showEnvelopes (proc.multiEnvelopeView);
+    showList (proc.multiListView);
     refresh();
 }
 
@@ -907,6 +1635,7 @@ void MultiPanel::select (Id id, bool add)
     }
     lead = selection.count (id) > 0 ? id : selection.empty() ? 0 : *selection.begin();
     lastGesture = {};
+    list->reveal (lead);
     refresh();
 }
 
@@ -954,6 +1683,7 @@ void MultiPanel::setZones (const std::vector<Zone>& zones)
 {
     for (const auto& z : zones)
         instrument().setZone (z);
+    editPads (zones);
     refresh();
 }
 
@@ -972,6 +1702,7 @@ void MultiPanel::undo()
     gestureOpen = false;
     lastGesture = {};
     instrument().undo();
+    editPads (instrument().getModel().zones);
     refresh();
 }
 
@@ -980,6 +1711,7 @@ void MultiPanel::redo()
     gestureOpen = false;
     lastGesture = {};
     instrument().redo();
+    editPads (instrument().getModel().zones);
     refresh();
 }
 
@@ -995,7 +1727,8 @@ bool MultiPanel::canImport (const juce::StringArray& paths)
 void MultiPanel::setDropHover (juce::Point<int> p)
 {
     strip->setHover (strip->getBounds().contains (p) ? strip->padAt (p - strip->getPosition()) : -1);
-    const auto now = map->getBounds().contains (p) ? p - map->getPosition() : juce::Point<int> (-1, -1);
+    list->setHover (list->isVisible() && list->getBounds().contains (p) ? p - list->getPosition() : juce::Point<int> (-1, -1));
+    const auto now = map->isVisible() && map->getBounds().contains (p) ? p - map->getPosition() : juce::Point<int> (-1, -1);
     if (now != map->hover)
     {
         map->hover = now;
@@ -1011,6 +1744,16 @@ void MultiPanel::dropFiles (const juce::StringArray& paths, juce::Point<int> whe
         setDropHover ({ -1, -1 });
         if (pad >= 0)
             addToPad (paths, pad, false);
+        return;
+    }
+    if (list->isVisible())
+    {
+        const Id row = list->zoneAt (where - list->getPosition());
+        setDropHover ({ -1, -1 });
+        if (row != 0)
+            askJoin (paths, row, -1);
+        else
+            importPaths (paths, -1);
         return;
     }
     const int key = map->getBounds().contains (where) ? map->keyAt ((float) (where.x - map->getX())) : -1;
@@ -1159,6 +1902,8 @@ void MultiPanel::importPaths (const juce::StringArray& paths, int key)
                 z.velocity.lo = 1 + 127 * i / n;
                 z.velocity.hi = 127 * (i + 1) / n;
             }
+            if (mode == ImportMode::Select)
+                z.select = { (float) i / (float) n, (float) (i + 1) / (float) n, 0.0f, 0.0f };
             if (mode == ImportMode::Layers)
                 z.layer = ins.addGroup (ms::GroupKind::Layer, z.name);
         }
@@ -1191,16 +1936,30 @@ void MultiPanel::importPaths (const juce::StringArray& paths, int key)
 MultiPanel::Join MultiPanel::joinMode() const
 {
     const auto mode = (ImportMode) importMode.getSelectedId();
-    return mode == ImportMode::Layers ? Join::Layer : mode == ImportMode::VelocitySplit ? Join::Velocity : Join::RoundRobin;
+    return mode == ImportMode::Layers ? Join::Layer : mode == ImportMode::VelocitySplit ? Join::Velocity : mode == ImportMode::Select ? Join::Select : Join::RoundRobin;
+}
+
+// More of what it already does, or else what the menu of new samples says.
+MultiPanel::Join MultiPanel::joinFor (const Zone& z) const
+{
+    if (selectPlaceOf (z).second > 1)
+        return Join::Select;
+    return z.roundRobin != 0 && joinMode() != Join::Select ? Join::RoundRobin : joinMode();
 }
 
 ms::Id MultiPanel::zoneOnKey (int note, bool alone) const
 {
+    Id first = 0;
     if (note >= 0)
         for (const auto& z : instrument().getModel().zones)
             if (note >= z.key.lo && note <= z.key.hi && (! alone || z.key.lo == z.key.hi))
-                return z.id;
-    return 0;
+            {
+                if (isPicked (z)) // rather than one the knob has passed over
+                    return z.id;
+                if (first == 0)
+                    first = z.id;
+            }
+    return first;
 }
 
 // Slices go on the pads' notes that nothing plays yet; the needed pad's goes there whatever does.
@@ -1241,22 +2000,117 @@ void MultiPanel::bringInChops (int neededPad)
         clearKey (note);
         Zone z;
         z.asset = asset;
-        z.name = (padLabel (i) + " " + sample->file.getFileNameWithoutExtension()).toStdString();
         z.key = { note, note, 0, 0 };
-        z.root = juce::jlimit (0, 127, note - juce::roundToInt (pad.keyShift));
+        z.root = note;
+        z.name = sample->file.getFileNameWithoutExtension().toStdString();
         if (pad.hasCue())
-        {
-            z.start = (int64_t) (pad.cue * sample->fileRate);
-            const double end = proc.padEnd (i);
-            z.end = end > pad.cue ? (int64_t) (end * sample->fileRate) : -1;
-        }
-        z.gainDb = pad.gainDb;
-        z.pan = pad.pan;
-        z.reverse = pad.reverse;
-        z.loop = pad.mode == PadMode::Loop;
-        z.loopStart = z.start;
+            z = fromPad (z, i);
         ins.addZone (z);
     }
+}
+
+ms::Zone MultiPanel::fromPad (Zone z, int index) const
+{
+    const auto* sample = proc.getSample();
+    const auto pad = proc.getPad (index);
+    if (sample == nullptr || ! pad.hasCue())
+        return z;
+    const double end = proc.padEnd (index);
+    z.chop = index;
+    z.name = (padLabel (index) + " " + sample->file.getFileNameWithoutExtension()).toStdString();
+    z.start = std::llround (pad.cue * sample->fileRate);
+    z.end = end > pad.cue ? std::llround (end * sample->fileRate) : -1;
+    z.gainDb = pad.gainDb;
+    z.pan = pad.pan;
+    z.reverse = pad.reverse;
+    z.loop = pad.mode == PadMode::Loop; // all of it
+    z.loopStart = z.start;
+    z.loopEnd = -1;
+    ms::sanitise (z);
+    return z;
+}
+
+void MultiPanel::followPads()
+{
+    const auto* sample = proc.getSample();
+    if (sample == nullptr || proc.getBusy() != FlayrChopProcessor::Busy::None)
+        return;
+    auto& ins = instrument();
+    std::vector<Zone> stale;
+    for (const auto& z : ins.getModel().zones)
+        if (z.chop >= 0)
+        {
+            const auto now = fromPad (z, z.chop);
+            const auto* a = ms::find (ins.getModel().assets, z.asset);
+            if (! (now == z) || (a != nullptr && a->path != sample->file.getFullPathName().toStdString() && proc.getPad (z.chop).hasCue()))
+                stale.push_back (now);
+        }
+    if (stale.empty())
+        return;
+    // Another track in the chopper: its slices take the places of the old one's.
+    Id asset = 0;
+    const auto path = sample->file.getFullPathName().toStdString();
+    for (const auto& a : ins.getModel().assets)
+        if (a.path == path)
+            asset = a.id;
+    if (asset == 0)
+    {
+        const auto ids = ins.importFiles ({ sample->file }).assets;
+        if (ids.empty())
+            return;
+        asset = ids.front();
+    }
+    for (auto& z : stale)
+    {
+        z.asset = asset;
+        ins.setZone (z);
+    }
+    ins.removeUnusedAssets();
+    refresh();
+}
+
+void MultiPanel::editPads (const std::vector<Zone>& zones)
+{
+    const auto* sample = proc.getSample();
+    if (sample == nullptr || sample->fileRate <= 0.0)
+        return;
+    for (auto z : zones)
+    {
+        if (z.chop < 0 || ! proc.getPad (z.chop).hasCue())
+            continue;
+        ms::sanitise (z);
+        const auto old = fromPad (z, z.chop);
+        if (z.start == old.start && z.end == old.end && z.gainDb == old.gainDb && z.pan == old.pan && z.reverse == old.reverse && z.loop == old.loop)
+            continue;
+        const double rate = sample->fileRate, length = sample->lengthSec();
+        proc.updatePads ({ z.chop }, [&] (Pad& p) {
+            if (z.start != old.start) p.cue = (double) z.start / rate;
+            if (z.end != old.end) p.end = z.end < 0 ? length : (double) z.end / rate;
+            if (z.gainDb != old.gainDb) p.gainDb = z.gainDb;
+            if (z.pan != old.pan) p.pan = z.pan;
+            if (z.reverse != old.reverse) p.reverse = z.reverse;
+            if (z.loop != old.loop) p.mode = z.loop ? PadMode::Loop : PadMode::Gate;
+        }, "Edit slice in the multisampler");
+    }
+}
+
+std::vector<ms::Id> MultiPanel::stackOf (const Zone& zone) const
+{
+    std::vector<Id> ids;
+    for (const auto& z : instrument().getModel().zones)
+        if (z.key.lo == zone.key.lo && z.key.hi == zone.key.hi)
+            ids.push_back (z.id);
+    return ids;
+}
+
+void MultiPanel::stepStack (int by)
+{
+    const auto* z = primary();
+    if (z == nullptr)
+        return;
+    const auto ids = stackOf (*z);
+    const int n = (int) ids.size(), at = (int) (std::find (ids.begin(), ids.end(), z->id) - ids.begin());
+    select (ids[(size_t) ((at + by + n) % n)], false);
 }
 
 void MultiPanel::startFromChops()
@@ -1308,7 +2162,7 @@ void MultiPanel::addToPad (const juce::StringArray& paths, int pad, bool fromCho
     if (const Id target = zoneOnKey (note, true); target != 0 && ! rest.isEmpty())
     {
         const auto* z = ms::find (instrument().getModel().zones, target);
-        joinZone (rest, target, z->roundRobin != 0 ? Join::RoundRobin : joinMode());
+        joinZone (rest, target, joinFor (*z));
     }
     proc.bank = pad / kPadsPerBank;
     refresh();
@@ -1319,17 +2173,18 @@ void MultiPanel::askJoin (const juce::StringArray& paths, Id target, int key)
     const auto* z = ms::find (instrument().getModel().zones, target);
     if (z == nullptr)
         return;
-    // No question when the answer is known. Only a zone over several keys leaves one open.
-    if (z->roundRobin != 0 || z->key.lo == z->key.hi || joinMode() != Join::RoundRobin
+    // No question when the answer is known.
+    if (z->roundRobin != 0 || selectPlaceOf (*z).second > 1 || joinMode() != Join::RoundRobin
         || (ImportMode) importMode.getSelectedId() == ImportMode::RoundRobin)
-        return joinZone (paths, target, z->roundRobin != 0 ? Join::RoundRobin : joinMode());
+        return joinZone (paths, target, joinFor (*z));
 
     juce::PopupMenu m;
     m.addSectionHeader ("Add to " + juce::String::fromUTF8 (z->name.c_str()));
     m.addItem ((int) Join::RoundRobin, "Round robin: take turns");
+    m.addItem ((int) Join::Select, "Select: the SELECT knob picks which one plays");
     m.addItem ((int) Join::Layer, "Layer: play together");
     m.addItem ((int) Join::Velocity, "Velocity: harder hits play the new one");
-    if (key >= 0)
+    if (key >= 0 && z->key.lo != z->key.hi)
         m.addItem ((int) Join::OwnKey, "Put it on " + noteName (key) + " instead");
     m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(),
                      [panel = juce::Component::SafePointer<MultiPanel> (this), paths, target, key] (int choice) {
@@ -1416,6 +2271,30 @@ void MultiPanel::joinZone (const juce::StringArray& paths, Id targetId, Join how
         }
     }
 
+    if (how == Join::Select)
+    {
+        // Likewise for the knob: the new ones at its top end.
+        std::set<float> levels;
+        const auto all = ins.getModel().zones;
+        auto isNew = [&] (const Zone& z) { return std::find (added.begin(), added.end(), z.id); };
+        for (const auto& z : all)
+            if (z.key == target.key && isNew (z) == added.end())
+                levels.insert (z.select.lo);
+        const int old = (int) levels.size();
+        const auto total = (float) (old + (int) added.size());
+        for (auto z : all)
+        {
+            if (z.key != target.key)
+                continue;
+            const auto at = isNew (z);
+            const int level = at != added.end() ? old + (int) (at - added.begin()) : (int) std::distance (levels.begin(), levels.find (z.select.lo));
+            z.select = { (float) level / total, (float) (level + 1) / total, 0.0f, 0.0f };
+            if (at != added.end())
+                z.velocity = { 1, 127, 0, 0 };
+            ins.setZone (z);
+        }
+    }
+
     ins.removeUnusedAssets();
     selection.clear();
     if (! added.empty())
@@ -1463,6 +2342,210 @@ void MultiPanel::clearKey (int key)
         else
             ins.setZone (upper);
     }
+}
+
+std::vector<ms::Zone> MultiPanel::zonesToDistribute() const
+{
+    const auto& zones = instrument().getModel().zones;
+    if (selection.size() < 2)
+        return zones;
+    std::vector<Zone> chosen;
+    for (auto id : withPartners (true))
+        if (const auto* z = ms::find (zones, id))
+            chosen.push_back (*z);
+    return chosen;
+}
+
+void MultiPanel::showDistributeMenu()
+{
+    const auto zones = zonesToDistribute();
+    if (zones.empty())
+        return;
+    int lo = 127, hi = 0;
+    for (const auto& z : zones)
+    {
+        lo = juce::jmin (lo, z.key.lo);
+        hi = juce::jmax (hi, z.key.hi);
+    }
+    juce::PopupMenu m;
+    m.addSectionHeader (selection.size() < 2 ? juce::String ("All samples") : juce::String ((int) zones.size()) + " samples");
+    m.addItem (1, "Keys: the whole keyboard");
+    m.addItem (2, "Keys: an 88-key piano (" + noteName (21) + " to " + noteName (108) + ")");
+    m.addItem (3, "Keys: where they are now (" + noteName (lo) + " to " + noteName (hi) + ")");
+    m.addSeparator();
+    m.addItem (4, "Velocities: samples on the same keys, soft to hard");
+    m.addSeparator();
+    const bool apart = std::any_of (zones.begin(), zones.end(), [&] (const Zone& z) { return z.key != zones.front().key; });
+    const auto* first = primary();
+    const auto onto = first != nullptr ? first->key : zones.front().key;
+    if (apart)
+        m.addItem (6, "Select: put them all on " + noteName (onto.lo) + (onto.hi > onto.lo ? " to " + noteName (onto.hi) : juce::String()) + ", the knob picks one");
+    m.addItem (5, "Select: the knob picks between samples on the same keys");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (distributeBtn),
+                     [panel = juce::Component::SafePointer<MultiPanel> (this), lo, hi] (int choice) {
+                         if (panel == nullptr || choice == 0)
+                             return;
+                         if (choice == 4)
+                             panel->distributeVelocities();
+                         else if (choice >= 5)
+                             panel->distributeSelect (choice == 6);
+                         else
+                             panel->distributeKeys (choice == 1 ? 0 : choice == 2 ? 21 : lo, choice == 1 ? 127 : choice == 2 ? 108 : hi);
+                     });
+}
+
+void MultiPanel::distributeKeys (int lo, int hi)
+{
+    auto zones = zonesToDistribute();
+    std::map<std::pair<int, int>, int> places; // by the keys they have now, from low to high
+    for (const auto& z : zones)
+        places[{ z.key.lo, z.key.hi }] = 0;
+    int n = 0;
+    for (auto& place : places)
+        place.second = n++;
+    if (n == 0)
+        return;
+    const int keys = hi - lo + 1;
+    if (n > keys)
+    {
+        proc.setStatus ("Too many samples for those keys");
+        return;
+    }
+    checkpoint();
+    for (auto& z : zones)
+    {
+        const int place = places[{ z.key.lo, z.key.hi }];
+        z.key = { lo + keys * place / n, lo + keys * (place + 1) / n - 1, 0, 0 };
+        // Its own pitch sits in the middle of its keys. One placed by its note's name stays in tune.
+        if (z.mappingGroup == 0)
+            z.root = (z.key.lo + z.key.hi) / 2;
+    }
+    setZones (zones);
+    proc.setStatus ("Spread over " + noteName (lo) + " to " + noteName (hi));
+}
+
+void MultiPanel::distributeVelocities()
+{
+    auto zones = zonesToDistribute();
+    // On each set of keys: round-robin partners share a level, everything else gets its own.
+    std::map<std::pair<int, int>, std::vector<std::pair<int, Id>>> levels; // { softest velocity, group or zone }
+    auto levelOf = [] (const Zone& z) { return z.roundRobin != 0 ? z.roundRobin + (1u << 31) : z.id; };
+    for (const auto& z : zones)
+    {
+        auto& l = levels[{ z.key.lo, z.key.hi }];
+        if (std::none_of (l.begin(), l.end(), [&] (const auto& x) { return x.second == levelOf (z); }))
+            l.push_back ({ z.velocity.lo, levelOf (z) });
+    }
+    for (auto& l : levels)
+        std::sort (l.second.begin(), l.second.end());
+    checkpoint();
+    for (auto& z : zones)
+    {
+        const auto& l = levels[{ z.key.lo, z.key.hi }];
+        const int n = juce::jmin (127, (int) l.size());
+        const int at = juce::jmin (n - 1, (int) (std::find_if (l.begin(), l.end(), [&] (const auto& x) { return x.second == levelOf (z); }) - l.begin()));
+        z.velocity = { 1 + 127 * at / n, 127 * (at + 1) / n, 0, 0 };
+    }
+    setZones (zones);
+    proc.setStatus ("Velocities shared out evenly");
+}
+
+void MultiPanel::distributeSelect (bool together)
+{
+    auto zones = zonesToDistribute();
+    if (zones.empty())
+        return;
+    const auto* shown = primary();
+    const auto first = shown != nullptr ? *shown : zones.front();
+    // In the order they have now, from the left of the keyboard and from soft to hard.
+    std::stable_sort (zones.begin(), zones.end(), [] (const Zone& a, const Zone& b) {
+        return std::tie (a.key.lo, a.key.hi, a.select.lo, a.velocity.lo) < std::tie (b.key.lo, b.key.hi, b.select.lo, b.velocity.lo);
+    });
+    if (together)
+        for (auto& z : zones)
+        {
+            // Each at its own pitch on the same key, but one placed by its note's name stays in tune.
+            if (z.mappingGroup == 0)
+                z.root = first.root;
+            z.key = first.key;
+        }
+    std::map<std::pair<int, int>, int> counts, places;
+    for (const auto& z : zones)
+        ++counts[{ z.key.lo, z.key.hi }];
+    if (std::all_of (counts.begin(), counts.end(), [] (const auto& c) { return c.second < 2; }))
+    {
+        proc.setStatus ("No samples share their keys: put them on one key first");
+        return;
+    }
+    checkpoint();
+    for (auto& z : zones)
+    {
+        const auto n = (float) counts[{ z.key.lo, z.key.hi }];
+        const int place = places[{ z.key.lo, z.key.hi }]++;
+        z.select = { (float) place / n, (float) (place + 1) / n, 0.0f, 0.0f };
+        // The knob decides now, not the velocity or whose turn it is.
+        z.velocity = { 1, 127, 0, 0 };
+        z.roundRobin = 0;
+    }
+    setZones (zones);
+    proc.setStatus ("Turn SELECT to pick the sample");
+}
+
+bool MultiPanel::usesSelect() const
+{
+    const auto& zones = instrument().getModel().zones;
+    return std::any_of (zones.begin(), zones.end(), [] (const Zone& z) { return z.select.lo > 0.0f || z.select.hi < 1.0f; });
+}
+
+float MultiPanel::selectValue() const { return proc.apvts.getRawParameterValue ("msSelect")->load() / 100.0f; }
+bool MultiPanel::isPicked (const Zone& z) const { return ms::fadeWeight (z.select, selectValue()) > 0.0f; }
+
+std::pair<int, int> MultiPanel::selectPlaceOf (const Zone& zone) const
+{
+    if (zone.select.lo <= 0.0f && zone.select.hi >= 1.0f)
+        return { 0, 1 };
+    std::set<float> levels;
+    for (const auto& z : instrument().getModel().zones)
+        if (z.key == zone.key && z.velocity == zone.velocity)
+            levels.insert (z.select.lo);
+    return { (int) std::distance (levels.begin(), levels.find (zone.select.lo)), juce::jmax (1, (int) levels.size()) };
+}
+
+void MultiPanel::showEnvelopes (bool on)
+{
+    proc.multiEnvelopeView = on;
+    envelopesBtn.setToggleState (on, juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*> { wave.get(), &zoneLabel, &zoneInfo, &reverseBtn, &loopBtn, &muteBtn, &soloBtn, &turnsBtn, &replaceBtn, &prevBtn, &nextBtn })
+        c->setVisible (! on);
+    for (auto& k : knobs)
+    {
+        k->slider.setVisible (! on);
+        k->label.setVisible (! on);
+    }
+    for (size_t i = 0; i < graphs.size(); ++i)
+    {
+        graphs[i]->setVisible (on);
+        shapeTitles[i].setVisible (on);
+        for (auto& k : shapeKnobs[i])
+        {
+            k->slider.setVisible (on);
+            k->label.setVisible (on);
+        }
+    }
+    filterType.setVisible (on);
+    repaint();
+}
+
+void MultiPanel::showList (bool on)
+{
+    proc.multiListView = on;
+    map->setVisible (! on);
+    list->setVisible (on);
+    mapBtn.setToggleState (! on, juce::dontSendNotification);
+    listBtn.setToggleState (on, juce::dontSendNotification);
+    resized();
+    list->reveal (lead);
+    list->repaint();
 }
 
 void MultiPanel::toggleRoundRobin()
@@ -1538,6 +2621,8 @@ void MultiPanel::setActive (bool on)
         releaseKeys (true);
         map->hover = { -1, -1 };
     }
+    else
+        followPads();
     refresh();
 }
 
@@ -1607,6 +2692,13 @@ bool MultiPanel::handleKey (const juce::KeyPress& k)
 //==============================================================================
 juce::Colour MultiPanel::colourOf (const Zone& z) const
 {
+    // On a pad's key it has the pad's colour, as in the chopper. Where the SELECT knob picks, a colour each.
+    if (z.colour == 0 && z.chop >= 0)
+        return proc.theme.padColour (z.chop);
+    if (z.colour == 0 && z.key.lo == z.key.hi && selectPlaceOf (z).second < 2)
+        for (int pad = 0; pad < kNumPads; ++pad)
+            if (proc.getPadNote (pad) == z.key.lo)
+                return proc.theme.padColour (pad);
     return z.colour != 0 ? juce::Colour (0xff000000 | z.colour) : proc.theme.waveformAt ((float) ((z.id * 37u) % 100u) / 100.0f);
 }
 
@@ -1635,7 +2727,7 @@ juce::String MultiPanel::describe (const Zone& z) const
             }
     if (const auto* a = ms::find (instrument().getModel().assets, z.asset); a != nullptr && a->rate > 0.0)
         return juce::String ((double) a->frames / a->rate, 2) + " s   " + juce::String (a->rate / 1000.0, 1) + " kHz   "
-               + (a->channels == 1 ? "mono" : "stereo") + (z.roundRobin != 0 ? "   round robin " + juce::String (turnOf (z).first + 1) + " of " + juce::String (turnOf (z).second) : juce::String());
+               + (a->channels == 1 ? "mono" : "stereo") + (z.chop >= 0 ? "   chop" : "") + (z.roundRobin != 0 ? "   round robin " + juce::String (turnOf (z).first + 1) + " of " + juce::String (turnOf (z).second) : juce::String());
     return {};
 }
 
@@ -1647,6 +2739,11 @@ void MultiPanel::refresh()
         it = ms::find (zones, *it) == nullptr ? selection.erase (it) : std::next (it);
     if (selection.count (lead) == 0)
         lead = selection.empty() ? 0 : *selection.begin();
+
+    // Dim while no sample uses it, as it then does nothing.
+    const float shade = usesSelect() ? 1.0f : 0.4f;
+    controls[selectKnob].slider.setAlpha (shade);
+    controls[selectKnob].label.setAlpha (shade);
 
     const auto* z = primary();
     for (auto& k : knobs)
@@ -1663,9 +2760,13 @@ void MultiPanel::refresh()
     }
     turnsBtn.setEnabled (z != nullptr && (z->roundRobin != 0 || selection.size() > 1));
     turnsBtn.setToggleState (z != nullptr && z->roundRobin != 0, juce::dontSendNotification);
-    replaceBtn.setEnabled (z != nullptr);
+    replaceBtn.setEnabled (z != nullptr && z->chop < 0); // a slice's file is the chopper's track
+    const bool stacked = z != nullptr && stackOf (*z).size() > 1;
+    prevBtn.setEnabled (stacked);
+    nextBtn.setEnabled (stacked);
     deleteBtn.setEnabled (z != nullptr);
     clearBtn.setEnabled (! zones.empty());
+    distributeBtn.setEnabled (zones.size() > 1);
     zoneLabel.setText (z == nullptr ? juce::String ("No zone selected")
                                     : juce::String::fromUTF8 (z->name.c_str())
                                           + (selection.size() > 1 ? "  + " + juce::String ((int) selection.size() - 1) + " more" : juce::String()),
@@ -1673,6 +2774,7 @@ void MultiPanel::refresh()
     zoneInfo.setText (z == nullptr ? juce::String ("Click a zone in the map") : describe (*z), juce::dontSendNotification);
     shownRevision = instrument().getRevision();
     map->repaint();
+    list->update();
     keyboard->repaint();
     wave->repaint();
     strip->repaint();
@@ -1680,11 +2782,28 @@ void MultiPanel::refresh()
 
 void MultiPanel::tick()
 {
+    followPads();
     releaseKeys (false);
     const bool loading = instrument().isLoading();
     if (loading || wasLoading || shownRevision != instrument().getRevision())
         refresh();
     wasLoading = loading;
+
+    std::vector<float> heads;
+    if (const auto* z = primary())
+    {
+        for (const auto& h : proc.getMultiHeads())
+            if (h.zone.load (std::memory_order_relaxed) == z->id)
+                heads.push_back (h.frame.load (std::memory_order_relaxed));
+        // A slice is the chopper's voice, so its position is the chopper's playhead.
+        const auto* sample = proc.getSample();
+        if (z->chop >= 0 && sample != nullptr && proc.sampler.activeVoices() > 0)
+            if (const double at = proc.getPlayhead() * sample->fileRate; at >= (double) z->start && (z->end < 0 || at <= (double) z->end))
+                heads.push_back ((float) at);
+    }
+    wave->setHeads (std::move (heads));
+    for (auto& graph : graphs)
+        graph->update();
 
     bool moved = false;
     for (size_t k = 0; k < shownKeys.size(); ++k)
@@ -1716,26 +2835,65 @@ void MultiPanel::resized()
 
     toolArea = r.removeFromTop (84);
     auto tools = toolArea.reduced (12, 6);
-    auto mains = tools.removeFromRight (74 * (int) controls.size());
+    envelopesBtn.setBounds (tools.removeFromRight (112).withSizeKeepingCentre (112, 34));
+    tools.removeFromRight (8);
+    auto mains = tools.removeFromRight (72 * (int) controls.size());
     for (auto& k : controls)
-        placeKnob (k, mains.removeFromLeft (74).reduced (2, 0));
-    tools = tools.withSizeKeepingCentre (tools.getWidth(), 46);
-    importLabel.setBounds (tools.removeFromTop (16).withTrimmedLeft (122));
+        placeKnob (k, mains.removeFromLeft (72).reduced (1, 0));
+    tools.removeFromRight (6);
+    tools = tools.withSizeKeepingCentre (tools.getWidth(), 52);
+    auto labels = tools.removeFromTop (22);
     addBtn.setBounds (tools.removeFromLeft (118).reduced (0, 1));
     tools.removeFromLeft (8);
-    importMode.setBounds (tools.removeFromLeft (juce::jmin (250, tools.getWidth() - 160)).reduced (0, 1));
+    importMode.setBounds (tools.removeFromLeft (juce::jlimit (60, 250, tools.getWidth() - 246)).reduced (0, 1));
     tools.removeFromLeft (8);
     deleteBtn.setBounds (tools.removeFromLeft (70).reduced (0, 1));
     tools.removeFromLeft (6);
     clearBtn.setBounds (tools.removeFromLeft (62).reduced (0, 1));
+    tools.removeFromLeft (6);
+    distributeBtn.setBounds (tools.removeFromLeft (94).reduced (0, 1));
+    importLabel.setBounds (labels.withTrimmedLeft (122).withWidth (110));
+    auto views = labels.withLeft (deleteBtn.getX()).withRight (distributeBtn.getRight()).withTrimmedBottom (3);
+    mapBtn.setBounds (views.removeFromLeft (views.getWidth() / 2 - 3));
+    views.removeFromLeft (6);
+    listBtn.setBounds (views);
 
     r.removeFromTop (gap);
-    zoneArea = r.removeFromBottom (juce::jlimit (236, 300, r.getHeight() * 45 / 100));
+    zoneArea = r.removeFromBottom (juce::jlimit (246, 310, r.getHeight() * 45 / 100));
     r.removeFromBottom (gap);
-    strip->setBounds (r.removeFromBottom (54));
+    strip->setBounds (r.removeFromBottom (66));
     r.removeFromBottom (6);
-    keyboard->setBounds (r.removeFromBottom (44));
+    auto keyRow = r.removeFromBottom (44);
     map->setBounds (r);
+    list->setBounds (r);
+    if (list->isVisible())
+        keyRow = keyRow.withX (r.getX() + list->keyColumn().getX()).withWidth (list->keyColumn().getWidth());
+    keyboard->setBounds (keyRow);
+
+    {
+        // As wide as their knobs need.
+        auto cards = zoneArea.reduced (12, 8);
+        int total = 0;
+        for (const auto& k : shapeKnobs)
+            total += (int) k.size();
+        const int space = cards.getWidth() - 2 * 18;
+        for (size_t i = 0; i < graphs.size(); ++i)
+        {
+            auto card = cards.removeFromLeft (space * (int) shapeKnobs[i].size() / total);
+            cards.removeFromLeft (18);
+            auto head = card.removeFromTop (26);
+            shapeTitles[i].setBounds (head.removeFromLeft (70));
+            if (i == 1)
+                filterType.setBounds (head.removeFromLeft (96).reduced (0, 1));
+            card.removeFromTop (6);
+            auto row = card.removeFromBottom (72);
+            card.removeFromBottom (8);
+            graphs[i]->setBounds (card);
+            const int n = (int) shapeKnobs[i].size();
+            for (int k = 0; k < n; ++k)
+                placeKnob (*shapeKnobs[i][(size_t) k], { row.getX() + row.getWidth() * k / n, row.getY(), row.getWidth() / n, row.getHeight() });
+        }
+    }
 
     auto zone = zoneArea.reduced (12, 8);
     auto header = zone.removeFromTop (28);
@@ -1744,6 +2902,10 @@ void MultiPanel::resized()
         b->setBounds (header.removeFromRight (b == &replaceBtn || b == &turnsBtn ? 108 : 74).reduced (0, 1));
         header.removeFromRight (6);
     }
+    prevBtn.setBounds (header.removeFromLeft (26).reduced (0, 1));
+    header.removeFromLeft (4);
+    nextBtn.setBounds (header.removeFromLeft (26).reduced (0, 1));
+    header.removeFromLeft (4);
     zoneLabel.setBounds (header.removeFromLeft (header.getWidth() * 45 / 100));
     zoneInfo.setBounds (header);
     zone.removeFromTop (6);

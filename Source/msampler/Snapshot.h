@@ -21,9 +21,11 @@ struct PlayZone
     int root = 60;
     float tracking = 1.0f, tune = 0.0f;
     float gain = 1.0f, pan = 0.0f;
+    int play = -1;                  // see Zone
     int start = 0, end = 0;         // frames of the original audio, checked against its length
     int loopStart = 0, loopEnd = 0; // equal: no loop
     bool reverse = false;
+    int8_t chop = -1;     // see Zone
     bool audible = true; // after mutes and solos, its own and its group's
     int16_t mapping = -1, roundRobin = -1, layer = -1; // dense slots, -1 for none
 };
@@ -92,6 +94,7 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
         p.gain = std::pow (10.0f, z.gainDb / 20.0f);
         p.pan = z.pan;
         p.reverse = z.reverse;
+        p.chop = (int8_t) z.chop;
         p.mapping = slotOf (mappingIds, z.mappingGroup);
         p.layer = slotOf (layerIds, z.layer);
         p.roundRobin = slotOf (s->roundRobinIds, z.roundRobin);
@@ -122,6 +125,7 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
             p.audio = audio.get();
             p.end = (int) (z.end < 0 ? frames : std::min (z.end, frames));
             p.start = (int) std::min<int64_t> (z.start, p.end);
+            p.play = (int) std::min<int64_t> (z.play, frames);
             if (p.start >= p.end)
             {
                 issues.push_back ({ z.id, Issue::EmptyRange });

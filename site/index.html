@@ -53,6 +53,7 @@
   .feature.flip .copy { order:2; }
   .feature h3 { font-size:26px; margin:0 0 10px; }
   .feature p { color:var(--dim); margin:0 0 10px; }
+  .feature p.tag { display:inline-block; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:2px 12px; font-size:13px; }
   .dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:16px; }
   .dl .card { display:flex; flex-direction:column; gap:10px; }
   .dl .btn { margin:0; text-align:center; }
@@ -102,6 +103,16 @@
         <p>Sixteen built-in arpeggios and drum grooves play your pads in time with the host. Like one? Drag it into your piano roll as a MIDI clip on the pads' own keys.</p>
       </div>
       <img class="shot" src="img/pattern.png" alt="The pattern workspace with sixteen rhythm tiles" loading="lazy" width="1240" height="860">
+    </div>
+
+    <div class="feature flip" id="multisampler">
+      <div class="copy">
+        <p class="tag">Coming in the next version</p>
+        <h3>A multisampler built in</h3>
+        <p>Your chops become its first samples. Drop more on a pad and they take turns, layer, split by velocity, or wait for a knob to pick one. See them as a map over the keyboard or as a list.</p>
+        <p>Every sample has its own start, end, loop and play position, with amp, filter and pitch envelopes over all of it.</p>
+      </div>
+      <img class="shot" src="img/multi.png" alt="The multisampler: twelve piano samples mapped over the keyboard, with one sample's waveform below" loading="lazy" width="1240" height="865">
     </div>
 
     <div class="feature">

@@ -4,6 +4,7 @@
 // tested without a host. Audio data is prepared off the audio thread (see Renderer.h) and handed
 // over through Published<T> snapshots, so nothing here allocates or locks while playing.
 
+#include "msampler/Shape.h"
 #include "Ott.h"
 #include "PadFx.h"
 #include <algorithm>
@@ -313,7 +314,7 @@ public:
         filterSmoothed.fill (0.0f);
     }
 
-    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1)
+    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1, double semis = 0.0, double from = 0.0, bool shaped = false)
     {
         if (c.rendered == nullptr || c.pads == nullptr || c.rendered->length() == 0)
             return;
@@ -419,7 +420,11 @@ public:
 
         if (p.repitch)
             v.inc *= p.speed();
+        if (semis != 0.0)
+            v.inc *= std::pow (2.0, semis / 12.0);
         v.pos = v.reverse ? std::max (v.startPos, v.endPos - 1.0) : v.startPos;
+        if (from > 0.0) // part of the way in
+            v.pos += ((v.reverse ? v.startPos : std::max (v.startPos, v.endPos - 1.0)) - v.pos) * std::min (from, 1.0);
         if (v.reverse)
             v.inc = -v.inc;
 
@@ -430,6 +435,12 @@ public:
         v.gainR = g * std::sin ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
         v.attackStep = 1.0f / std::max (1.0f, (p.attackMs + c.g.attackMs) * 0.001f * (float) sr);
         v.releaseSamples = std::max (1.0f, (p.releaseMs + c.g.releaseMs) * 0.001f * (float) sr);
+        if (shaped) // the pad's own times where they are longer
+        {
+            v.shaped = true;
+            v.attackStep = 1.0f / std::max (1.0f, std::max (p.attackMs, shape.amp.attackMs) * 0.001f * (float) sr);
+            v.releaseSamples = std::max (1.0f, std::max (p.releaseMs, shape.amp.releaseMs) * 0.001f * (float) sr);
+        }
         v.stemMask = p.stemMask;
         v.filter = std::clamp (p.filter, -1.0f, 1.0f);
     }
@@ -564,6 +575,26 @@ public:
         renderBuses (&bus, 1, n, c);
     }
 
+    // Another engine's audio for a pad: add up to kChunk samples here, then render as many. It goes
+    // through the pad's effects and output with the pad's own.
+    bool padInput (int pad, float*& l, float*& r)
+    {
+        if (pad < 0 || pad >= kNumPads || padL.size() < (size_t) kNumPads * kChunk)
+            return false;
+        l = padL.data() + (size_t) pad * kChunk;
+        r = padR.data() + (size_t) pad * kChunk;
+        external.set ((size_t) pad);
+        return true;
+    }
+    // The pads' volume and pitch while the multisampler plays them: 1 and 1 change nothing. The shape is
+    // only for the notes it starts.
+    void setVoiceControls (float gain, double bend, const ms::Shape& s)
+    {
+        shape = s;
+        voiceGainTarget = gain;
+        voiceBend = bend;
+    }
+
     // All output buses (bus 0 is the main output; a bus the host has not enabled has null pointers).
     // A pad routed to a bus that is not enabled plays on the main output instead, so nothing is ever
     // silent because of routing.
@@ -644,10 +675,13 @@ private:
         float env = 0, attackStep = 1, releaseSamples = 1, releaseStep = 0;
         uint32_t stemMask = 0xffffffffu;
         std::array<float, kMaxStems> w {};
+        bool shaped = false, decaying = false; // played by the multisampler
+        ms::VoiceShape shape;
 
         void release()
         {
             released = true;
+            shape.release();
             releaseStep = env / releaseSamples;
         }
         void fastRelease (double rate)
@@ -725,7 +759,13 @@ private:
         // Pads with their own EQ / effects render into a scratch pair and go through their strip;
         // everything else is written straight to its bus, exactly as before.
         const bool haveScratch = padL.size() >= (size_t) kNumPads * kChunk;
-        std::bitset<kNumPads> dirty;
+        std::bitset<kNumPads> dirty = external;
+        external.reset();
+        const float voiceGainFrom = voiceGain;
+        voiceGain += (voiceGainTarget - voiceGain) * (float) (1.0 - std::exp (-n / (0.005 * sr)));
+        if (std::abs (voiceGain - voiceGainTarget) < 1.0e-5f || activeVoices() == 0)
+            voiceGain = voiceGainTarget;
+        voiceGainStep = (voiceGain - voiceGainFrom) / (float) n;
         for (auto* vp : allVoices())
         {
             auto& v = *vp;
@@ -736,7 +776,7 @@ private:
             if (c.pads != nullptr && (v.pad >= 0 && v.pad < kNumPads))
             {
                 const auto& fx = c.pads->pads[(size_t) v.pad].fx;
-                if (haveScratch && (fx.active() || stripAwake[(size_t) v.pad]))
+                if (haveScratch && (fx.active() || stripAwake[(size_t) v.pad] || dirty.test ((size_t) v.pad)))
                 {
                     dl = padL.data() + (size_t) v.pad * kChunk;
                     dr = padR.data() + (size_t) v.pad * kChunk;
@@ -748,7 +788,18 @@ private:
                     dr = bus[(size_t) fx.out].r;
                 }
             }
-            renderVoice (v, dl, dr, n, numStems);
+            if (v.shaped)
+            {
+                constexpr int piece = 32;
+                for (int at = 0; at < n && v.active; at += piece)
+                {
+                    const int len = std::min (piece, n - at);
+                    const double speed = v.shape.prepare (shape, len, sr);
+                    renderVoice (v, dl + at, dr + at, len, numStems, voiceGainFrom + voiceGainStep * (float) at, voiceGainStep, voiceBend * speed);
+                }
+                continue;
+            }
+            renderVoice (v, dl, dr, n, numStems, vp == &preview ? 1.0f : voiceGainFrom, vp == &preview ? 0.0f : voiceGainStep, vp == &preview ? 1.0 : voiceBend);
         }
         if (! preview.active)
             previewView.on.store (false, std::memory_order_relaxed);
@@ -764,7 +815,8 @@ private:
                 const auto& fx = c.pads->pads[(size_t) p].fx;
                 float* pl = padL.data() + (size_t) p * kChunk;
                 float* pr = padR.data() + (size_t) p * kChunk;
-                const float peak = strips[(size_t) p].process (pl, pr, n, fx);
+                // A pad without effects is here only for another engine's audio.
+                const float peak = fx.active() || stripAwake[(size_t) p] ? strips[(size_t) p].process (pl, pr, n, fx) : 0.0f;
                 const int dest = fx.out > 0 && fx.out < numBuses && bus[(size_t) fx.out].l != nullptr ? fx.out : 0;
                 for (int i = 0; i < n; ++i)
                 {
@@ -827,7 +879,7 @@ private:
         }
     }
 
-    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems)
+    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems, float gain, float gainStep, double bend)
     {
         const Stereo* single = v.buf != nullptr ? v.buf : (v.useFull ? v.rendered->full.get() : nullptr);
         // Per-pad filter, same curve as the global one.
@@ -835,6 +887,7 @@ private:
         const bool fOn = fa > 0.02f, fHigh = v.filter > 0.0f;
         const float fHz = fHigh ? 20.0f * std::pow (400.0f, fa) : 20000.0f * std::pow (1.0f / 250.0f, fa);
         const float fG = std::tan (3.14159265f * std::min (fHz, (float) sr * 0.45f) / (float) sr);
+        const float decay = v.shaped ? (float) ms::decayRate (shape.amp.decayMs, sr) : 0.0f;
         const double edgeFade = 0.003 * sr; // de-click the end of every slice
         const int length = single != nullptr ? single->size() : v.rendered->length();
         // A backwards fractional read can interpolate against the previous slice at its start.
@@ -878,9 +931,19 @@ private:
                     return;
                 }
             }
+            else if (v.decaying)
+            {
+                v.env += (shape.amp.sustain - v.env) * decay;
+                if (shape.amp.sustain <= 0.0f && v.env < 1.0e-4f)
+                {
+                    v.active = false;
+                    return;
+                }
+            }
             else if (v.env < 1.0f)
             {
                 v.env = std::min (1.0f, v.env + v.attackStep);
+                v.decaying = v.shaped && v.env >= 1.0f;
             }
 
             float edge = 1.0f;
@@ -921,11 +984,14 @@ private:
                 v.svf[1].tick (r, fG, 1.2f, lo, hi);
                 r = fHigh ? hi : lo;
             }
+            if (v.shaped)
+                v.shape.process (l, r);
 
-            const float e = v.env * edge;
+            gain += gainStep;
+            const float e = v.env * edge * gain;
             outL[i] += l * e * v.gainL;
             outR[i] += r * e * v.gainR;
-            v.pos += v.inc;
+            v.pos += v.inc * bend;
         }
     }
 
@@ -974,6 +1040,10 @@ private:
     std::vector<PadStrip> strips = std::vector<PadStrip> (kNumPads);
     std::vector<float> padL, padR; // kNumPads x kChunk scratch for pads that run through their strip
     std::array<bool, kNumPads> stripAwake {};
+    std::bitset<kNumPads> external; // pads with input waiting in padL/padR
+    float voiceGain = 1.0f, voiceGainTarget = 1.0f, voiceGainStep = 0.0f;
+    double voiceBend = 1.0;
+    ms::Shape shape;
     std::array<int, kNumPads> quietSamples {};
     uint64_t clock = 0;
 };

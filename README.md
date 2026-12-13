@@ -42,6 +42,11 @@ stems you want.
   Every pad's note can be remapped: click the note in the pad inspector, then play the note you
   want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression and pitch bend are
   not implemented yet.
+- **Multisampler** (in development, not in 1.3.0). Switch from **CHOPPER** to **MULTI**: your chops are
+  its first samples, on their pads' notes, still following the tempo, stems and pad effects. Drop more
+  samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
+  view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, loop and play start per
+  sample, and amp, filter and pitch envelopes for the whole instrument.
 - **Undo and redo.** Every edit is reversible, one step per gesture: a cue drag, a multi-pad knob
   move, an auto-chop or a whole kit load is a single **Cmd/Ctrl+Z** (**Shift+Cmd/Ctrl+Z** redoes).
 - **Kits.** **KIT ▸ Save kit** writes the pad layout (cues, levels, pitch, envelopes, stem masks,

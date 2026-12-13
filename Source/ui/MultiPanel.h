@@ -30,7 +30,7 @@ public:
     void redo();
 
     // What to do with samples dropped on a zone.
-    enum class Join { RoundRobin = 1, Layer, Velocity, OwnKey };
+    enum class Join { RoundRobin = 1, Layer, Velocity, OwnKey, Select };
     void joinZone (const juce::StringArray& paths, chop::ms::Id target, Join, int key = -1);
 
     // The chopper's pads are the first samples of an empty instrument: each slice on its pad's note.
@@ -39,15 +39,27 @@ public:
     // pad -1 is then the selected one.
     void addToPad (const juce::StringArray& paths, int pad, bool fromChopper);
 
+    // Gives the selected zones (all of them, with fewer than two selected) equal shares of the keys lo
+    // to hi, or of the velocities. Samples on the same keys stay together.
+    void distributeKeys (int lo, int hi);
+    void distributeVelocities();
+    // Or of the SELECT knob, so that it picks which one on a key plays. together: puts them all on the
+    // keys of the one shown first.
+    void distributeSelect (bool together);
+    void showList (bool);      // the rows, or else the map
+    void showEnvelopes (bool); // or else the sample
+
     bool handleKey (const juce::KeyPress&);
     bool handleKeyState (bool isDown, bool typing);
 
 private:
     class Map;
+    class List;
     class Keyboard;
     class Wave;
     class PadStrip;
-    enum class ImportMode { NamesC3 = 1, NamesC4, OneKeyEach, VelocitySplit, Layers, RoundRobin };
+    class EnvelopeGraph;
+    enum class ImportMode { NamesC3 = 1, NamesC4, OneKeyEach, VelocitySplit, Layers, RoundRobin, Select };
 
     using Zone = chop::ms::Zone;
     using Id = chop::ms::Id;
@@ -70,8 +82,21 @@ private:
     void clearKey (int key); // cuts it out of every zone that has it
     void toggleRoundRobin();
     void bringInChops (int neededPad);
+    // Zones that are slices follow their pads, and edits made to them here go to the pads.
+    Zone fromPad (Zone, int pad) const;
+    void followPads();
+    void editPads (const std::vector<Zone>&);
+    std::vector<Id> stackOf (const Zone&) const; // all that share its keys
+    void stepStack (int by);
+    void showDistributeMenu();
+    std::vector<Zone> zonesToDistribute() const;
     Id zoneOnKey (int note, bool alone) const; // alone: only one that has no other keys
     Join joinMode() const;
+    Join joinFor (const Zone&) const;
+    bool usesSelect() const;                     // whether the knob does anything
+    float selectValue() const;                   // of the knob, 0 to 1
+    bool isPicked (const Zone&) const;           // by the knob, where it is now
+    std::pair<int, int> selectPlaceOf (const Zone&) const; // which of how many the knob picks from; { 0, 1 } without
     std::pair<int, int> turnOf (const Zone&) const; // which of how many in its round robin; { 0, 1 } without one
     void checkpoint (const juce::String& gesture = {});
     // Applies an edit to the selected zones as one undo step per gesture.
@@ -100,16 +125,24 @@ private:
     std::array<bool, 128> shownKeys {};
     std::array<int, 16> typedNotes; // by computer key, -1: up
 
-    juce::TextButton addBtn { "ADD SAMPLES" }, deleteBtn { "DELETE" }, clearBtn { "CLEAR" }, replaceBtn { "REPLACE FILE" };
+    juce::TextButton addBtn { "ADD SAMPLES" }, deleteBtn { "DELETE" }, clearBtn { "CLEAR" }, distributeBtn { "DISTRIBUTE" }, replaceBtn { "REPLACE FILE" };
     juce::ComboBox importMode;
     juce::Label importLabel, zoneLabel, zoneInfo;
-    juce::TextButton reverseBtn { "REVERSE" }, loopBtn { "LOOP" }, muteBtn { "MUTE" }, soloBtn { "SOLO" }, turnsBtn { "ROUND ROBIN" };
-    std::array<Knob, 5> controls;             // the instrument's
+    juce::TextButton reverseBtn { "REVERSE" }, loopBtn { "LOOP" }, muteBtn { "MUTE" }, soloBtn { "SOLO" }, turnsBtn { "ROUND ROBIN" }, prevBtn { "<" }, nextBtn { ">" }, mapBtn { "GRID" }, listBtn { "LIST" };
+    static constexpr size_t playKnob = 1, selectKnob = 2;
+    std::array<Knob, 4> controls;             // the instrument's
     std::vector<std::unique_ptr<Knob>> knobs; // the zone's
     std::unique_ptr<Map> map;
+    std::unique_ptr<List> list;
     std::unique_ptr<Keyboard> keyboard;
     std::unique_ptr<Wave> wave;
     std::unique_ptr<PadStrip> strip;
+    // Amp, filter and pitch
+    std::array<std::vector<std::unique_ptr<Knob>>, 3> shapeKnobs;
+    std::array<std::unique_ptr<EnvelopeGraph>, 3> graphs;
+    std::array<juce::Label, 3> shapeTitles;
+    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> toolArea, zoneArea;
 

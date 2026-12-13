@@ -56,6 +56,12 @@ struct Zone
     bool loop = false; // forward
     int64_t loopStart = 0, loopEnd = -1;
     bool mute = false, solo = false;
+    // The chopper's pad this is a slice of, or -1. The chopper then plays it, with all that pad does;
+    // the rest here is a copy, for display and for when there is no such slice.
+    int chop = -1;
+
+    // Where a note starts playing, between start and end. -1: from the start (backwards: from the end).
+    int64_t play = -1;
 
     bool operator== (const Zone& o) const
     {
@@ -63,7 +69,7 @@ struct Zone
                && layer == o.layer && name == o.name && colour == o.colour && key == o.key && velocity == o.velocity && select == o.select
                && root == o.root && cents == o.cents && tracking == o.tracking && gainDb == o.gainDb && pan == o.pan && start == o.start
                && end == o.end && reverse == o.reverse && loop == o.loop && loopStart == o.loopStart && loopEnd == o.loopEnd
-               && mute == o.mute && solo == o.solo;
+               && mute == o.mute && solo == o.solo && chop == o.chop && play == o.play;
     }
 };
 
@@ -207,14 +213,25 @@ inline void sanitise (Zone& z)
     sanitise (z.velocity, 1);
     sanitise (z.select);
     z.root = std::clamp (z.root, 0, 127);
+    z.chop = z.chop >= 0 && z.chop < 64 ? z.chop : -1;
     z.cents = onGrid (z.cents, -100.0f, 100.0f, 0.0f, kCentSteps);
     z.tracking = onGrid (z.tracking, 0.0f, 2.0f, 1.0f, kUnitSteps);
     z.gainDb = onGrid (z.gainDb, -60.0f, 24.0f, 0.0f, kGainSteps);
     z.pan = onGrid (z.pan, -1.0f, 1.0f, 0.0f, kUnitSteps);
     z.start = std::clamp<int64_t> (z.start, 0, kMaxFrame);
     z.end = z.end < 0 ? -1 : std::min (z.end, kMaxFrame);
+    z.play = z.play < 0 ? -1 : std::min (z.play, kMaxFrame);
     z.loopStart = std::clamp<int64_t> (z.loopStart, 0, kMaxFrame);
     z.loopEnd = z.loopEnd < 0 ? -1 : std::min (z.loopEnd, kMaxFrame);
+}
+
+// The frame a note starts from, given the checked ends of the zone. `offset` (0..1) moves it on towards
+// the end it plays to.
+inline double playFrom (int64_t play, int64_t start, int64_t end, bool reverse, double offset)
+{
+    const auto first = (double) start, last = (double) std::max (start, end - 1);
+    const double at = play < 0 ? (reverse ? last : first) : std::clamp ((double) play, first, last);
+    return at + ((reverse ? first : last) - at) * std::clamp (offset, 0.0, 1.0);
 }
 
 inline void sanitise (Group& g)

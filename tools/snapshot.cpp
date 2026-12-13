@@ -135,7 +135,74 @@ int main (int argc, char** argv)
         check (apart.size() == 3 && apart[0].key.lo == apart[0].key.hi && apart[0].key.lo < apart[1].key.lo && apart[1].key.lo < apart[2].key.lo,
                "three drops, three keys");
         const int note = apart[0].key.lo; // a loud file; the next is a soft one
+        panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+        panel.distributeKeys (0, 127);
+        {
+            const auto spread = instrument.getModel().zones;
+            check (spread[0].key.lo == 0 && spread[0].key.hi + 1 == spread[1].key.lo && spread[1].key.hi + 1 == spread[2].key.lo && spread[2].key.hi == 127
+                       && std::abs ((spread[0].key.hi - spread[0].key.lo) - (spread[2].key.hi - spread[2].key.lo)) <= 1 && spread[1].root > spread[1].key.lo
+                       && spread[1].root < spread[1].key.hi, "distributed equally over the keyboard");
+            writeShot ("-multi-spread");
+        }
+        panel.undo();
+        check (instrument.getModel().zones == apart, "and undone in one step");
         using Join = ui::MultiPanel::Join;
+        auto setSelect = [&] (float v) { proc.apvts.getParameter ("msSelect")->setValueNotifyingHost (v); };
+        auto childWith = [&] (const char* tip) -> juce::Component* {
+            for (auto* c : panel.getChildren())
+                if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c); t != nullptr && t->getTooltip().startsWith (tip))
+                    return c;
+            return nullptr;
+        };
+        {
+            // SELECT: three samples on one key, and the knob picks one. The second is the soft one.
+            panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+            panel.distributeSelect (true);
+            settle();
+            const auto stacked = instrument.getModel().zones;
+            const int key = stacked[0].key.lo;
+            std::array<float, 3> picked {};
+            for (int i = 0; i < 3; ++i)
+            {
+                setSelect (((float) i + 0.5f) / 3.0f);
+                picked[(size_t) i] = hit (key, 100);
+            }
+            std::printf ("select: %.2f %.2f %.2f, all on keys %d %d %d\n", picked[0], picked[1], picked[2], stacked[0].key.lo, stacked[1].key.lo, stacked[2].key.lo);
+            check (stacked[1].key == stacked[0].key && stacked[2].key == stacked[0].key && picked[0] > 0.6f && picked[1] > 0.1f && picked[1] < 0.4f && picked[2] > 0.1f,
+                   "SELECT picks the sample");
+            setSelect (1.0f);
+            check (hit (key, 100) > 0.1f, "SELECT all the way up still plays");
+            panel.joinZone ({ files[3].getFullPathName() }, stacked[2].id, Join::Select);
+            settle();
+            const auto four = instrument.getModel().zones;
+            check (four.size() == 4 && std::abs (four[0].select.hi - 0.25f) < 0.001f && std::abs (four[3].select.lo - 0.75f) < 0.001f && four[3].select.hi == 1.0f,
+                   "a fourth joins and they share the knob evenly");
+            panel.showList (true);
+            setSelect (0.4f);
+            writeShot ("-multi-list");
+            // Drag the first bar's right end in the SELECT column to the right.
+            auto* rows = childWith ("Click a row");
+            auto event = [&] (juce::Point<float> at, juce::Point<float> from) {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         rows, rows, {}, from, {}, 1, at != from);
+            };
+            const float side = (float) juce::jlimit (110, 190, rows->getWidth() / 7), left = (float) rows->getWidth() - 12.0f - side;
+            const juce::Point<float> from (left + side * 0.25f - 2.0f, 18.0f + 10.0f), to (from.x + side * 0.1f, from.y);
+            rows->mouseDown (event (from, from));
+            rows->mouseDrag (event (to, from));
+            rows->mouseUp (event (to, from));
+            const auto dragged = instrument.getModel().zones;
+            check (std::abs (dragged[0].select.hi - 0.35f) < 0.006f && dragged[1] == four[1] && dragged[0].key == four[0].key, "dragging a bar in the list resizes it");
+            panel.undo();
+            check (instrument.getModel().zones == four, "and that undoes in one step");
+            panel.showList (false);
+            writeShot ("-multi-select");
+            setSelect (0.0f);
+            panel.undo();
+            panel.undo();
+            settle();
+            check (instrument.getModel().zones == apart, "undone back to three keys");
+        }
         panel.joinZone ({ files[1].getFullPathName() }, apart[0].id, Join::RoundRobin);
         panel.dropFiles ({ files[3].getFullPathName() }, { 500, 200 }); // joins in without asking
         settle();
@@ -185,7 +252,305 @@ int main (int argc, char** argv)
         std::printf ("pad A2: %.2f %.2f %.2f, pad A1: %.2f\n", a, b, c, hit (proc.getPadNote (0), 100));
         check (a > 0.6f && b < 0.4f && b > 0.1f && c > 0.6f, "the slice and the new sample take turns on the pad");
         check (hit (proc.getPadNote (0), 100) > 0.6f, "the other pads keep their slices");
+        // Slices play through the chopper: its stretch and the pad's effects, for both samples on it.
+        const auto sliceZone = [&] { for (const auto& z : instrument.getModel().zones) if (z.chop == 1) return z; return chop::ms::Zone {}; };
+        check (sliceZone().chop == 1, "the slice is linked to its pad");
+        auto quiet = proc.getPad (1);
+        quiet.gainDb = -20.0f;
+        proc.setPad (1, quiet);
+        const float s1 = hit (padNote, 100), s2 = hit (padNote, 100);
+        std::printf ("slice at -20 dB: %.2f %.2f\n", s1, s2);
+        check (juce::jmin (s1, s2) < 0.1f && juce::jmax (s1, s2) > 0.25f, "a pad edit reaches the slice only");
+        waitFor ([] { return false; }, 0.3);
+        check (std::abs (sliceZone().gainDb + 20.0f) < 0.01f, "and shows in the multisampler");
+        auto loud = proc.getPad (1);
+        loud.gainDb = 0.0f;
+        loud.fx.delayMix = 0.8f;
+        proc.setPad (1, loud);
+        waitFor ([] { return false; }, 0.3);
+        auto tail = [&] { // what is left long after the key is up
+            hit (padNote, 100);
+            float peak = 0.0f;
+            for (int b = 0; b < 40; ++b)
+            {
+                block.clear();
+                proc.processBlock (block, none);
+                peak = juce::jmax (peak, block.getMagnitude (0, 512));
+            }
+            for (int b = 0; b < 2000; ++b)
+                proc.processBlock (block, none);
+            return peak;
+        };
+        const float t1 = tail(), t2 = tail();
+        std::printf ("delay tails: %.3f %.3f\n", t1, t2);
+        check (t1 > 0.005f && t2 > 0.005f, "the pad's delay is on the slice and on the dropped sample");
+
+        {
+            // Slices on one key: the knob picks the slice.
+            const auto before = instrument.getModel().zones;
+            panel.handleKey (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+            panel.distributeSelect (true);
+            settle();
+            const auto all = instrument.getModel().zones;
+            int right = 0;
+            for (const auto& z : all)
+            {
+                setSelect ((z.select.lo + z.select.hi) * 0.5f);
+                proc.triggerMultiFromUI (z.key.lo, 100);
+                proc.processBlock (block, none);
+                const double at = proc.getPlayhead() * proc.getSample()->fileRate;
+                bool own = false;
+                for (const auto& h : proc.getMultiHeads())
+                    own = own || h.zone.load() == z.id;
+                right += z.chop >= 0 ? (at >= (double) z.start - 2.0 && at <= (double) z.end + 2.0 ? 1 : 0) : own ? 1 : 0;
+                proc.triggerMultiFromUI (z.key.lo, 0);
+                for (int b = 0; b < 40; ++b)
+                    proc.processBlock (block, none);
+            }
+            std::printf ("slices by SELECT: %d of %d\n", right, (int) all.size());
+            check (right == (int) all.size() && all.size() > 10, "SELECT picks the slice");
+            panel.showList (true);
+            writeShot ("-multi-listmany");
+            panel.showList (false);
+            setSelect (0.0f);
+            panel.undo();
+            settle();
+            check (instrument.getModel().zones == before, "the slices go back to their pads");
+        }
+
+        // Tempo: the same slice, with the track at 100 BPM and the host at 130, is that much shorter.
+        loud.fx.delayMix = 0.0f;
+        proc.setPad (1, loud);
+        proc.setSampleBpm (100.0);
+        auto lengthOf = [&] (double hostBpm) {
+            head.bpm = hostBpm;
+            proc.apvts.getParameter ("tempoMode")->setValueNotifyingHost (proc.apvts.getParameter ("tempoMode")->convertTo0to1 (1));
+            proc.processBlock (block, none);
+            waitFor ([] { return false; }, 0.3);
+            waitFor ([&] { return ! proc.isRendering() && ! proc.isDraft() && proc.currentRender() != nullptr; }, 60);
+            const int note0 = proc.getPadNote (0); // only a slice there
+            proc.triggerMultiFromUI (note0, 100);
+            int blocks = 0;
+            for (int b = 0; b < 200; ++b)
+            {
+                block.clear();
+                proc.processBlock (block, none);
+                blocks += block.getMagnitude (0, 512) > 0.01f ? 1 : 0;
+            }
+            proc.triggerMultiFromUI (note0, 0);
+            proc.processBlock (block, none);
+            return blocks;
+        };
+        auto longer = proc.getPad (0);
+        longer.end = 0.8;
+        proc.setPad (0, longer);
+        const int slow = lengthOf (100.0), fast = lengthOf (130.0);
+        std::printf ("slice length: %d blocks at 100 BPM, %d at 130\n", slow, fast);
+        check (slow > 50 && std::abs (fast * 1.3 - slow) < slow * 0.1, "slices follow the host's tempo");
+
+        // The play start: from the flag, from the knob, and backwards; on a slice and on a file of its own.
+        auto blocksOf = [&] (int note) {
+            proc.triggerMultiFromUI (note, 100);
+            int blocks = 0;
+            for (int b = 0; b < 400; ++b)
+            {
+                block.clear();
+                proc.processBlock (block, none);
+                blocks += block.getMagnitude (0, 512) > 0.002f ? 1 : 0;
+            }
+            proc.triggerMultiFromUI (note, 0);
+            proc.processBlock (block, none);
+            return blocks;
+        };
+        auto setKnob = [&] (float v) { proc.apvts.getParameter ("msPlay")->setValueNotifyingHost (v); };
+        const auto all = instrument.getModel().zones;
+        const auto firstSlice = *std::find_if (all.begin(), all.end(), [] (const auto& z) { return z.chop == 0; });
+        auto own = *std::find_if (all.begin(), all.end(), [] (const auto& z) { return z.chop < 0; });
+        own.key = { 100, 100, 0, 0 };
+        own.root = 100;
+        own.roundRobin = 0;
+        for (auto [zone, name] : { std::pair<chop::ms::Zone, const char*> { firstSlice, "slice" }, { own, "file" } })
+        {
+            const int note = zone.key.lo;
+            auto change = [&] (auto f) {
+                auto z = zone;
+                f (z);
+                instrument.setZone (z);
+                waitFor ([] { return false; }, 0.1);
+                return blocksOf (note);
+            };
+            const auto& assets = instrument.getModel().assets;
+            const auto* asset = chop::ms::find (assets, zone.asset);
+            const int64_t end = zone.end < 0 ? asset->frames : zone.end, middle = (zone.start + end) / 2;
+            const int whole = change ([] (auto&) {}), flag = change ([&] (auto& z) { z.play = middle; }),
+                      back = change ([&] (auto& z) { z.reverse = zone.chop < 0; z.play = middle; });
+            setKnob (0.5f);
+            const int knob = change ([] (auto&) {}), both = change ([&] (auto& z) { z.play = middle; });
+            setKnob (0.0f);
+            std::printf ("play start, %s: whole %d, flag %d, backwards %d, knob %d, both %d\n", name, whole, flag, back, knob, both);
+            auto near = [whole = whole] (int n, double part) { return std::abs (n - whole * part) < whole * 0.08 + 3; };
+            check (whole > 40 && near (flag, 0.5) && near (back, 0.5) && near (knob, 0.5) && near (both, 0.25), (juce::String ("play start on a ") + name).toRawUTF8());
+        }
+        // The envelopes: on a slice and on a file of its own.
+        {
+            instrument.setZone (own);
+            instrument.setZone (firstSlice);
+            settle();
+            auto set = [&] (const char* id, float v) {
+                auto* p = proc.apvts.getParameter (id);
+                p->setValueNotifyingHost (p->convertTo0to1 (v));
+            };
+            // What is heard in three places: peaks, and how fast it crosses zero.
+            struct Heard
+            {
+                float early = 0.0f, late = 0.0f, tail = 0.0f;
+                int crossings = 0;
+            };
+            auto listen = [&] (int note) {
+                Heard h;
+                float last = 0.0f;
+                proc.triggerMultiFromUI (note, 100);
+                for (int b = 0; b < 36; ++b) // 0.38 s
+                {
+                    block.clear();
+                    proc.processBlock (block, none);
+                    const float m = block.getMagnitude (0, 512);
+                    if (b >= 1 && b < 4)
+                        h.early = juce::jmax (h.early, m);
+                    if (b >= 32)
+                        h.late = juce::jmax (h.late, m);
+                    for (int i = 0; i < 512 && b < 4; ++i)
+                    {
+                        const float x = block.getSample (0, i);
+                        h.crossings += (x > 0.0f) != (last > 0.0f) ? 1 : 0;
+                        last = x;
+                    }
+                }
+                proc.triggerMultiFromUI (note, 0);
+                for (int b = 0; b < 20; ++b)
+                {
+                    block.clear();
+                    proc.processBlock (block, none);
+                    if (b > 14)
+                        h.tail = juce::jmax (h.tail, block.getMagnitude (0, 512));
+                }
+                for (int b = 0; b < 400; ++b)
+                    proc.processBlock (block, none);
+                return h;
+            };
+            for (auto [zone, name] : { std::pair<chop::ms::Zone, const char*> { firstSlice, "slice" }, { own, "file" } })
+            {
+                const int note = zone.key.lo;
+                const auto plain = listen (note);
+                set ("msSustain", 20.0f);
+                set ("msDecay", 100.0f);
+                set ("msRelease", 1500.0f);
+                const auto amp = listen (note);
+                set ("msSustain", 100.0f);
+                set ("msAttack", 300.0f);
+                const auto slow = listen (note);
+                set ("msAttack", 1.0f);
+                set ("msRelease", 50.0f);
+                set ("msCutoff", 20.0f);
+                const auto shut = listen (note);
+                set ("msFilterEnv", 96.0f);
+                set ("msFilterDecay", 60.0f);
+                const auto pluck = listen (note);
+                set ("msFilterEnv", 0.0f);
+                set ("msFilterDecay", 300.0f);
+                set ("msCutoff", 20000.0f);
+                set ("msPitchEnv", 12.0f);
+                set ("msPitchSustain", 100.0f);
+                const auto octave = listen (note);
+                set ("msPitchEnv", 0.0f);
+                set ("msPitchSustain", 0.0f);
+                const auto again = listen (note);
+                std::printf ("envelopes, %s: plain %.3f>%.3f tail %.3f | decay %.3f>%.3f tail %.3f | slow attack %.3f>%.3f | shut %.3f>%.3f, pluck %.3f>%.3f | crossings %d, octave up %d\n",
+                             name, plain.early, plain.late, plain.tail, amp.early, amp.late, amp.tail, slow.early, slow.late, shut.early, shut.late, pluck.early, pluck.late,
+                             plain.crossings, octave.crossings);
+                auto expect = [&] (bool ok, const char* what) { check (ok, (juce::String (what) + " on a " + name).toRawUTF8()); };
+                expect (std::abs (amp.late - 0.2f * plain.late) < 0.05f * plain.late && amp.early > 0.5f * plain.early, "amp decay and sustain");
+                expect (plain.tail < 0.001f && amp.tail > 0.01f, "amp release");
+                expect (slow.early < 0.35f * plain.early && slow.late > 0.9f * plain.late, "amp attack");
+                expect (shut.late < 0.12f * plain.late && shut.late > 0.04f * plain.late && pluck.early > 0.5f * plain.early && pluck.late < 0.15f * plain.late, "filter and its envelope");
+                expect (std::abs (octave.crossings - 2 * plain.crossings) <= 4, "pitch envelope");
+                expect (std::abs (again.early - plain.early) < 0.001f && std::abs (again.late - plain.late) < 0.001f, "and nothing left over");
+            }
+            set ("msDecay", 420.0f);
+            set ("msSustain", 55.0f);
+            set ("msRelease", 600.0f);
+            set ("msCutoff", 900.0f);
+            set ("msResonance", 35.0f);
+            set ("msFilterEnv", 48.0f);
+            panel.showEnvelopes (true);
+            panel.tick();
+            writeShot ("-multi-envelopes");
+            panel.showEnvelopes (false);
+            for (const char* id : { "msDecay", "msSustain", "msRelease", "msCutoff", "msResonance", "msFilterEnv" })
+                proc.apvts.getParameter (id)->setValueNotifyingHost (proc.apvts.getParameter (id)->getDefaultValue());
+        }
+        {
+            // Drag the flag with the mouse: half way across the sample shown.
+            panel.refresh();
+            instrument.setZone (own);
+            instrument.setZone (firstSlice);
+            juce::Component *waveView = nullptr, *mapView = nullptr;
+            for (auto* c : panel.getChildren())
+                if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c))
+                {
+                    if (t->getTooltip().startsWith ("Yellow flag"))
+                        waveView = c;
+                    if (t->getTooltip().startsWith ("Drag a zone"))
+                        mapView = c;
+                }
+            panel.refresh();
+            auto event = [&] (juce::Point<float> at, juce::Point<float> from, juce::Component* on) {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         on, on, {}, from, {}, 1, at != from);
+            };
+            const juce::Point<float> onMap ((float) mapView->getWidth() * 100.5f / 128.0f, (float) mapView->getHeight() * 0.5f);
+            mapView->mouseDown (event (onMap, onMap, mapView));
+            mapView->mouseUp (event (onMap, onMap, mapView));
+            writeShot ("-multi-play"); // paints, and so fits the sample in the view
+            const auto before = instrument.getModel().zones;
+            // The flag sits at the start of the sample; where that is depends on the zoom.
+            for (int x = 0; x < waveView->getWidth(); x += 3)
+            {
+                const juce::Point<float> from ((float) x + 4.0f, 20.0f), to ((float) x + 300.0f, 20.0f);
+                waveView->mouseDown (event (from, from, waveView));
+                waveView->mouseDrag (event (to, from, waveView));
+                waveView->mouseUp (event (to, from, waveView));
+                if (! (instrument.getModel().zones == before))
+                    break;
+            }
+            const auto now = instrument.getModel().zones;
+            int changed = 0, flags = 0;
+            for (size_t i = 0; i < now.size(); ++i)
+            {
+                changed += now[i] == before[i] ? 0 : 1;
+                flags += now[i].play > now[i].start ? 1 : 0;
+            }
+            check (changed == 1 && flags == 1, "dragging the flag moves the play start, and nothing else");
+            waitFor ([] { return false; }, 0.2);
+            panel.refresh();
+            proc.triggerMultiFromUI (own.key.lo, 100);
+            for (int b = 0; b < 12; ++b)
+                proc.processBlock (block, none);
+            panel.tick();
+            writeShot ("-multi-play");
+            proc.triggerMultiFromUI (own.key.lo, 0);
+            for (int b = 0; b < 40; ++b)
+                proc.processBlock (block, none);
+        }
+        juce::MemoryBlock state;
+        proc.getStateInformation (state);
+        FlayrChopProcessor copy;
+        copy.prepareToPlay (48000.0, 512);
+        copy.setStateInformation (state.getData(), (int) state.getSize());
+        waitFor ([&] { return copy.hasSample() && ! copy.getMultisampler().isLoading(); }, 60);
+        check (copy.getMultisampler().getModel().zones == instrument.getModel().zones, "a project brings it all back");
         ed->setSize (1240, 865);
+        panel.refresh();
         writeShot ("-multi-fromchops");
         std::printf ("multisampler: %d zones, %d sound, %s\n", (int) zones.size(), sounding, fails == 0 ? "OK" : "FAILED");
         return fails == 0 ? 0 : 4;

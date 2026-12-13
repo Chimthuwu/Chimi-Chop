@@ -185,6 +185,9 @@ public:
     void triggerMultiFromUI (int note, int velocity);
     // Keys held on the multisampler, from anywhere: for display.
     std::array<std::atomic<bool>, 128> multiKeysDown {};
+    const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
+    bool multiListView = false; // the multisampler shows rows instead of the map
+    bool multiEnvelopeView = false; // and its envelopes instead of the sample
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
 
     // Current audio for exports and drag-out (message thread).
@@ -349,10 +352,14 @@ private:
     chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
     juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
     std::array<std::array<float, 256>, 2> multiScratch {};
-    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
+    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
+    static constexpr std::array<const char*, 15> kMultiShapeIds { "msDecay", "msSustain", "msCutoff", "msResonance", "msHighPass", "msFilterEnv", "msFilterAttack",
+                                                                  "msFilterDecay", "msFilterSustain", "msFilterRelease", "msPitchEnv", "msPitchAttack",
+                                                                  "msPitchDecay", "msPitchSustain", "msPitchRelease" };
+    std::array<std::atomic<float>*, 15> rawMultiShape {};
     chop::ms::Controls readMultiControls() const;
     void routeMidi (juce::MidiBuffer&);
-    void renderMultisampler (const juce::MidiBuffer&, float* left, float* right, int numSamples);
+    void playMultiEvent (const juce::MidiMessageMetadata&);
 
     // UI note queue into the audio thread.
     juce::AbstractFifo uiFifo { 256 };
