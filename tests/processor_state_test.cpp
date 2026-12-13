@@ -691,6 +691,46 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
     CHECK (! copy.isSequenceRunning(), "sequence: a restored project does not start playing by itself");
 }
 
+// INIT: back to how the plug-in starts, from a loaded and messed-up state.
+static void testInitialise (const juce::File& wav)
+{
+    FlayrChopProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+    CHECK (loadTrack (proc, wav), "init: track loads");
+    if (! proc.hasSample())
+        return;
+
+    auto p = proc.getPad (0);
+    p.cue = 1.0;
+    p.gainDb = -9.0f;
+    proc.setPad (0, p);
+    proc.setPadNote (0, 90);
+    chop::Step st;
+    st.pad = 0;
+    st.velocity = 77;
+    proc.setStep (3, st);
+    proc.setSequenceRunning (true);
+    if (auto* vol = proc.apvts.getParameter ("volume"))
+        vol->setValueNotifyingHost (vol->convertTo0to1 (-12.0));
+    proc.getMultisampler().setEngine (chop::ms::Engine::Multisampler);
+
+    CHECK (proc.initialise(), "init: runs while idle");
+    CHECK (! proc.hasSample() && proc.getTracks().empty(), "init: no track is loaded");
+    bool anyCue = false;
+    for (int i = 0; i < chop::kNumPads; ++i)
+        anyCue = anyCue || proc.getPad (i).hasCue();
+    CHECK (! anyCue, "init: the pads are empty");
+    CHECK (proc.getPadNote (0) == chop::kFirstPadNote, "init: pad notes are C1 upwards again (%d)", proc.getPadNote (0));
+    CHECK (! proc.getSequence().used() && ! proc.isSequenceRunning(), "init: the step row is clear and stopped");
+    CHECK (proc.getMultisampler().getModel().zones.empty()
+               && proc.getMultisampler().getEngine() == chop::ms::Engine::Chopper,
+           "init: the multisampler is empty, on the chopper");
+    CHECK (! proc.canUndo(), "init: undo history is cleared, so it cannot bring back unloaded audio");
+    if (const auto* vol = proc.apvts.getRawParameterValue ("volume"))
+        CHECK (near (vol->load(), 0.0), "init: volume is back at its default (%.2f)", (double) vol->load());
+    CHECK (proc.initialise(), "init: a second INIT is harmless");
+}
+
 // Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.
 static void testTracks (const juce::File& loud, const juce::File& quiet)
 {
@@ -785,6 +825,7 @@ int main()
 
     testSliceWorkflow (wav);
     testSequence (wav, dir);
+    testInitialise (wav);
     testPadStrips (wav);
     testClipboardAndEmptySettings (wav, writeWav (dir.getChildFile ("short.wav"), 2.0));
     testTracks (wav, writeWav (dir.getChildFile ("quiet.wav"), 3.0, 0.05f));

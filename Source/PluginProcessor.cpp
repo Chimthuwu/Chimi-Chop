@@ -1883,6 +1883,60 @@ void FlayrChopProcessor::clearHistory()
     lastEditName.clear();
 }
 
+bool FlayrChopProcessor::initialise()
+{
+    if (busy != Busy::None || pendingPadState != nullptr)
+    {
+        setStatus ("INIT waits for the current job to finish");
+        return false;
+    }
+
+    const auto savedTheme = theme.getSettings();
+
+    // Unload first: applying an empty project state to a used instance would leave the loaded
+    // track and its pads in place (a project restore always starts from a fresh instance).
+    stop();
+    setPlayhead (0.0);
+    (void) parkActive();
+    parked.clear();
+    pendingTracks.clear();
+    loadingTrack = false;
+    activeTrack = 0;
+    nextTrackId = 1;
+    pads = {};
+    for (int i = 0; i < kNumPads; ++i)
+        padNote[(size_t) i] = kFirstPadNote + i;
+    selection.reset();
+    selectedPad = 0;
+    selectionAnchor = 0;
+    bank = 0;
+    sampleBpm = 120.0;
+    sampleFirstBeat = 0.0;
+    sampleKey = 0;
+    sampleMinor = false;
+    bpmFromUser = keyFromUser = refinedFromStems = false;
+    sourceRate = 0.0;
+    pendingPadState.reset();
+    publishPads();
+    renderer.request (currentRenderSettings());
+
+    // Every control, the step row and the multisampler at their starting values: the state of a
+    // newly constructed processor, applied through the same path a project restore takes.
+    juce::MemoryBlock freshState;
+    {
+        FlayrChopProcessor fresh;
+        fresh.getStateInformation (freshState);
+    }
+    setStateInformation (freshState.getData(), (int) freshState.getSize());
+
+    theme.setSettings (savedTheme); // INIT resets the instrument, not the user's palette
+    setSequenceRunning (false);
+    clearHistory(); // the steps before would bring back slices of audio that is gone
+    setStatus ("Initialized — load a track to start");
+    sendChangeMessage();
+    return true;
+}
+
 //==============================================================================
 int FlayrChopProcessor::getPadNote (int pad) const
 {

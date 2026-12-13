@@ -106,6 +106,11 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
 
     addAndMakeVisible (gear);
     gear.onClick = [this] { if (onAppearance) onAppearance(); };
+
+    addAndMakeVisible (initBtn);
+    initBtn.getProperties().set ("outline", true);
+    initBtn.setTooltip ("Initialize the plug-in: clear the tracks, pads, step row and multisampler, and reset every control");
+    initBtn.onClick = [this] { if (onInit) onInit(); };
 }
 
 void TransportBar::setMulti (bool on)
@@ -219,6 +224,8 @@ void TransportBar::resized()
     auto area = getLocalBounds().reduced (edgePad, 0);
 
     gear.setBounds (area.removeFromRight (28).withSizeKeepingCentre (28, 28));
+    area.removeFromRight (8);
+    initBtn.setBounds (area.removeFromRight (52).withSizeKeepingCentre (52, 36));
     area.removeFromRight (10);
     exportBtn.setBounds (area.removeFromRight (94).withSizeKeepingCentre (94, 36));
     area.removeFromRight (8);

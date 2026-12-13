@@ -314,6 +314,30 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
             multi.startFromChops(); // the chopped track is its first sample
         refreshAll();
     };
+    transport.onInit = [this] {
+        juce::PopupMenu m;
+        m.addItem (1, "Init the plug-in (clear tracks, pads, the step row and the multisampler)");
+        const auto safe = juce::Component::SafePointer<FlayrChopEditor> (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport),
+                         [safe] (int r) {
+                             if (r != 1 || safe == nullptr)
+                                 return;
+                             for (int& note : safe->heldNotes)
+                                 if (const int n = std::exchange (note, -1); n >= 0)
+                                     safe->proc.triggerFromUI (n, false);
+                             safe->heldKeys.reset();
+                             if (! safe->proc.initialise())
+                                 return;
+                             safe->setYouTubeOpen (false);
+                             safe->setPadFxOpen (false);
+                             safe->openPadEnvelopes (false);
+                             safe->setAppearanceOpen (false);
+                             safe->setWorkspaceTab (0);
+                             safe->wave.resetView();
+                             safe->refreshAll();
+                             safe->syncEngine();
+                         });
+    };
 
     addChildComponent (appearance);
     appearance.onChanged = [this] { applyTheme(); };
