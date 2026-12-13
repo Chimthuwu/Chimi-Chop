@@ -40,7 +40,7 @@
   .btn { display:inline-block; background:var(--accent); color:#04120f; font-weight:700; padding:13px 26px; border-radius:8px; text-decoration:none; margin:6px; }
   .btn.alt { background:transparent; color:var(--text); border:1px solid var(--line); }
   .btn:hover { filter:brightness(1.1); }
-  .shot { border:1px solid var(--line); border-radius:10px; width:100%; display:block; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+  .shot { border:1px solid var(--line); border-radius:10px; width:100%; height:auto; display:block; box-shadow:0 20px 60px rgba(0,0,0,.5); }
   section { padding:56px 0; }
   h2 { font-size:30px; margin:0 0 8px; letter-spacing:-.01em; }
   .lede { color:var(--dim); margin:0 0 28px; max-width:680px; }
@@ -105,7 +105,7 @@
       <img class="shot" src="img/pattern.png" alt="The pattern workspace with sixteen rhythm tiles" loading="lazy" width="1240" height="860">
     </div>
 
-    <div class="feature flip" id="multisampler">
+    <div class="feature" id="multisampler">
       <div class="copy">
         <p class="tag">Coming in the next version</p>
         <h3>A multisampler built in</h3>
@@ -115,7 +115,7 @@
       <img class="shot" src="img/multi.png" alt="The multisampler: twelve piano samples mapped over the keyboard, with one sample's waveform below" loading="lazy" width="1240" height="865">
     </div>
 
-    <div class="feature">
+    <div class="feature flip">
       <div class="copy">
         <h3>A real control surface</h3>
         <p>Volume, filter, velocity, pitch, attack and release, a one-knob OTT multiband compressor, and a mixer that fills the screen.</p>
