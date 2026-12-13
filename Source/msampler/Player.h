@@ -26,6 +26,8 @@ struct Controls // of the whole instrument
     float pitch = 0.0f;     // semitones
     float attackMs = 1.0f, releaseMs = 50.0f;
     float play = 0.0f;      // 0..1: how much further in notes start; read when a note starts
+    float velocity = 0.0f;  // 0..1: how much harder hits are louder
+    bool mono = false;      // a note cuts the ones before it
     Shape shape;            // of its amp envelope only the decay and sustain: the rest is above
 };
 
@@ -35,9 +37,9 @@ struct Chops
 {
     virtual ~Chops() = default;
     virtual int padOfNote (int note) const = 0; // or -1
-    // False if there is no such slice: the zone then plays its own copy. `semis` is off its own pitch,
-    // `from` (0..1) how far in it starts.
-    virtual bool play (int pad, int note, int channel, int velocity, double semis, double from) = 0;
+    // False if there is no such slice: the zone then plays its own copy.
+    virtual bool play (int pad, int note, int channel, const SliceNote&) = 0;
+    virtual void cut() = 0; // every slice it plays for the multisampler
     virtual bool input (int pad, float*& left, float*& right) = 0; // false: nowhere to put it
 };
 
@@ -120,6 +122,14 @@ public:
         droppedZones += (uint64_t) r.dropped;
         if (r.count == 0)
             return ledger.silent (trigger);
+        if (controls.mono)
+        {
+            for (auto& v : voices)
+                if (v.active())
+                    startRelease (v, 4.0f, true);
+            if (chops != nullptr)
+                chops->cut();
+        }
         while (limit - sounding < r.count) // at most 8, and the limit is never below 32
             steal();
         bool any = false;
@@ -127,12 +137,12 @@ public:
         {
             const auto& z = *r.items[(size_t) i].zone;
             if (z.chop >= 0 && chops != nullptr
-                && chops->play (z.chop, note, channel, velocity, (note - z.root) * (double) z.tracking + z.tune, fractionIn (z)))
+                && chops->play (z.chop, note, channel, sliceNote (z, note, r.items[(size_t) i].weight * velocityGain (controls.velocity, velocity))))
                 continue;
             for (auto& v : voices)
                 if (! v.active())
                 {
-                    start (v, r.items[(size_t) i], note, channel, trigger);
+                    start (v, r.items[(size_t) i], note, channel, velocity, trigger);
                     any = true;
                     break;
                 }
@@ -209,7 +219,7 @@ private:
         int channel = 0;
         int pad = -1; // whose effects it goes through
         double speed = 1.0; // frames per output sample, without the instrument's pitch
-        float weight = 1.0f; // of the note's crossfades
+        float weight = 1.0f; // of the note's crossfades and velocity
         float gainL = 0.0f, gainR = 0.0f, targetL = 0.0f, targetR = 0.0f;
         double level = 0.0, step = 0.0; // of the envelope, and its change per sample
         bool released = false, cut = false, decaying = false;
@@ -239,6 +249,21 @@ private:
         return (z.reverse ? z.end - 1 - at : at - z.start) / length;
     }
 
+    SliceNote sliceNote (const PlayZone& z, int note, float gainOfNote) const
+    {
+        SliceNote s;
+        s.semis = (note - z.root) * (double) z.tracking + z.tune;
+        s.from = fractionIn (z);
+        s.gain = gainOfNote;
+        if (z.loopEnd > z.loopStart)
+        {
+            const double length = std::max (1, z.end - z.start);
+            s.loopFrom = (z.loopStart - z.start) / length;
+            s.loopTo = (z.loopEnd - z.start) / length;
+        }
+        return s;
+    }
+
     static void setTarget (Voice& v, const PlayZone& z)
     {
         const float g = z.audible ? z.gain * v.weight * 1.41421356f : 0.0f, angle = (z.pan + 1.0f) * 0.25f * 3.14159265f;
@@ -257,7 +282,7 @@ private:
             setTarget (v, *z);
     }
 
-    void start (Voice& v, const Resolved::Item& item, int note, int channel, Ledger::Trigger trigger)
+    void start (Voice& v, const Resolved::Item& item, int note, int channel, int velocity, Ledger::Trigger trigger)
     {
         const auto& z = *item.zone;
         v = {};
@@ -269,7 +294,7 @@ private:
         v.channel = channel;
         v.pad = chops != nullptr && z.key.lo == z.key.hi ? chops->padOfNote (note) : -1;
         v.speed = z.audio->decoded->rate / rate * std::exp2 (((note - z.root) * (double) z.tracking + z.tune) / 12.0);
-        v.weight = item.weight;
+        v.weight = item.weight * velocityGain (controls.velocity, velocity);
         setTarget (v, z);
         v.gainL = v.targetL;
         v.gainR = v.targetR;

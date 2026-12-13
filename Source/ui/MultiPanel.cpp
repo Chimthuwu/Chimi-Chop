@@ -1493,6 +1493,7 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
         { 0, "DECAY", "msDecay", " ms", "How long it then takes to fall to the sustain level" },
         { 0, "SUSTAIN", "msSustain", " %", "The level it stays at while the key is held" },
         { 0, "RELEASE", "msRelease", " ms", "How long it takes to fade once the key is let go" },
+        { 0, "VELOCITY", "msVelocity", " %", "How much harder hits are louder: at 0 every hit is as loud" },
         { 1, "CUTOFF", "msCutoff", " Hz", "Where the filter starts to cut" },
         { 1, "RESO", "msResonance", " %", "Boosts the sound around the cutoff" },
         { 1, "AMOUNT", "msFilterEnv", " st", "How far the envelope moves the cutoff, up or down" },
@@ -1533,6 +1534,11 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     filterType.setTooltip ("Low pass takes away the highs, high pass the lows");
     filterType.onStateChange = [this] { filterType.setButtonText (filterType.getToggleState() ? "HIGH PASS" : "LOW PASS"); };
     filterTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msHighPass", filterType);
+    addAndMakeVisible (monoBtn);
+    monoBtn.setClickingTogglesState (true);
+    monoBtn.setTooltip ("Poly plays chords. In mono a note cuts the one before it.");
+    monoBtn.onStateChange = [this] { monoBtn.setButtonText (monoBtn.getToggleState() ? "MONO" : "POLY"); };
+    monoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msMono", monoBtn);
     addAndMakeVisible (envelopesBtn);
     envelopesBtn.setTooltip ("The amp, filter and pitch envelopes of the whole instrument, slices included");
     envelopesBtn.onClick = [this] { showEnvelopes (! proc.multiEnvelopeView); };
@@ -2023,9 +2029,16 @@ ms::Zone MultiPanel::fromPad (Zone z, int index) const
     z.gainDb = pad.gainDb;
     z.pan = pad.pan;
     z.reverse = pad.reverse;
-    z.loop = pad.mode == PadMode::Loop; // all of it
-    z.loopStart = z.start;
-    z.loopEnd = -1;
+    // Whether it loops is the pad's; which part does is kept here, for as long as it is inside the slice.
+    z.loop = pad.mode == PadMode::Loop;
+    const auto last = z.end < 0 ? ms::kMaxFrame : z.end;
+    if (z.loopStart < z.start || z.loopStart > last - ms::kMinLoopFrames)
+    {
+        z.loopStart = z.start;
+        z.loopEnd = -1;
+    }
+    if (z.loopEnd >= last || z.loopEnd < z.loopStart + ms::kMinLoopFrames)
+        z.loopEnd = -1;
     ms::sanitise (z);
     return z;
 }
@@ -2835,7 +2848,9 @@ void MultiPanel::resized()
 
     toolArea = r.removeFromTop (84);
     auto tools = toolArea.reduced (12, 6);
-    envelopesBtn.setBounds (tools.removeFromRight (112).withSizeKeepingCentre (112, 34));
+    auto side = tools.removeFromRight (112).withSizeKeepingCentre (112, 60);
+    envelopesBtn.setBounds (side.removeFromTop (28));
+    monoBtn.setBounds (side.removeFromBottom (26));
     tools.removeFromRight (8);
     auto mains = tools.removeFromRight (72 * (int) controls.size());
     for (auto& k : controls)

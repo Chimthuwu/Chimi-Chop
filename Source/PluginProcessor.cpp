@@ -141,6 +141,8 @@ FlayrChopProcessor::FlayrChopProcessor()
     rawMultiGain = apvts.getRawParameterValue ("msGain");
     rawMultiSelect = apvts.getRawParameterValue ("msSelect");
     rawMultiPlay = apvts.getRawParameterValue ("msPlay");
+    rawMultiVelocity = apvts.getRawParameterValue ("msVelocity");
+    rawMultiMono = apvts.getRawParameterValue ("msMono");
     for (size_t i = 0; i < rawMultiShape.size(); ++i)
         rawMultiShape[i] = apvts.getRawParameterValue (kMultiShapeIds[i]);
     rawMultiPitch = apvts.getRawParameterValue ("msPitch");
@@ -266,6 +268,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
     add ("msPitchDecay", "Multi Pitch Decay", times, 100.0f, ms);
     add ("msPitchSustain", "Multi Pitch Sustain", percent, 0.0f, pct);
     add ("msPitchRelease", "Multi Pitch Release", times, 50.0f, ms);
+    add ("msVelocity", "Multi Velocity", percent, 50.0f, pct); // as the chopper's
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msMono", 2 }, "Multi Mono", false));
     return { p.begin(), p.end() };
 }
 
@@ -671,11 +675,12 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     {
         ChopLink (chop::Sampler& s, const Context& ctx) : sampler (s), context (ctx) {}
         int padOfNote (int note) const override { return context.pads != nullptr ? (int) context.pads->noteToPad[(size_t) note] : -1; }
-        bool play (int pad, int note, int channel, int velocity, double semis, double from) override
+        void cut() override { sampler.cutSlices(); }
+        bool play (int pad, int note, int channel, const chop::ms::SliceNote& slice) override
         {
             if (context.rendered == nullptr || context.rendered->length() == 0 || context.pads == nullptr || ! context.pads->pads[(size_t) pad].hasCue())
                 return false;
-            sampler.noteOn (note, (float) velocity / 127.0f, context, channel, pad, semis, from, true);
+            sampler.noteOn (note, 1.0f, context, channel, pad, &slice);
             return true;
         }
         bool input (int pad, float*& l, float*& r) override { return sampler.padInput (pad, l, r); }
@@ -978,6 +983,8 @@ chop::ms::Controls FlayrChopProcessor::readMultiControls() const
     c.gain = juce::Decibels::decibelsToGain (value (rawMultiGain, -48.0f, 12.0f, 0.0f), -47.9f);
     c.select = value (rawMultiSelect, 0.0f, 100.0f, 0.0f) / 100.0f;
     c.play = value (rawMultiPlay, 0.0f, 100.0f, 0.0f) / 100.0f;
+    c.velocity = value (rawMultiVelocity, 0.0f, 100.0f, 50.0f) / 100.0f;
+    c.mono = value (rawMultiMono, 0.0f, 1.0f, 0.0f) >= 0.5f;
     c.pitch = value (rawMultiPitch, -24.0f, 24.0f, 0.0f);
     c.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
     c.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);

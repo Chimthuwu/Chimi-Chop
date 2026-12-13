@@ -352,7 +352,7 @@ private:
     chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
     juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
     std::array<std::array<float, 256>, 2> multiScratch {};
-    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
+    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiVelocity = nullptr, *rawMultiMono = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
     static constexpr std::array<const char*, 15> kMultiShapeIds { "msDecay", "msSustain", "msCutoff", "msResonance", "msHighPass", "msFilterEnv", "msFilterAttack",
                                                                   "msFilterDecay", "msFilterSustain", "msFilterRelease", "msPitchEnv", "msPitchAttack",
                                                                   "msPitchDecay", "msPitchSustain", "msPitchRelease" };

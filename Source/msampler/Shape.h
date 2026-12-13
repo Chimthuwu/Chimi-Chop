@@ -29,6 +29,18 @@ struct Shape
     bool filters() const { return highPass ? cutoff > 20.5f || filterSemis > 0.0f : cutoff < 19990.0f || filterSemis < 0.0f; }
 };
 
+// How the multisampler has the chopper play a slice. Positions are parts of the slice, 0 to 1.
+struct SliceNote
+{
+    double semis = 0.0;                  // off its own pitch
+    double from = 0.0;                   // where it starts, in the direction it plays
+    double loopFrom = 0.0, loopTo = 1.0; // what repeats, if the pad loops
+    float gain = 1.0f;                   // of the zone's fades and the velocity
+};
+
+// amount 0: every hit is as loud; 1: as loud as its velocity.
+inline float velocityGain (float amount, int velocity) { return 1.0f - amount * (1.0f - (float) velocity / 127.0f); }
+
 // Per sample towards the sustain level: within 2% of it after the decay time.
 inline double decayRate (float decayMs, double rate) { return 1.0 - std::exp (-4.0 / std::max (1.0, (double) decayMs * 0.001 * rate)); }
 

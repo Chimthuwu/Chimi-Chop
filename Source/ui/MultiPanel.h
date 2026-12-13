@@ -141,8 +141,8 @@ private:
     std::array<std::vector<std::unique_ptr<Knob>>, 3> shapeKnobs;
     std::array<std::unique_ptr<EnvelopeGraph>, 3> graphs;
     std::array<juce::Label, 3> shapeTitles;
-    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment;
+    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" }, monoBtn { "POLY" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment, monoAttachment;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> toolArea, zoneArea;
 

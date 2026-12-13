@@ -128,6 +128,7 @@ int main (int argc, char** argv)
             return peak;
         };
         auto check = [&] (bool ok, const char* what) { fails += ! ok; std::printf ("%s: %s\n", ok ? "ok" : "FAIL", what); };
+        proc.apvts.getParameter ("msVelocity")->setValueNotifyingHost (0.0f); // these tell samples apart by their level
         for (int i = 0; i < 3 && i < files.size(); ++i)
             panel.dropFiles ({ files[i].getFullPathName() }, { 500 + i * 60, 200 });
         settle();
@@ -391,6 +392,153 @@ int main (int argc, char** argv)
             auto near = [whole = whole] (int n, double part) { return std::abs (n - whole * part) < whole * 0.08 + 3; };
             check (whole > 40 && near (flag, 0.5) && near (back, 0.5) && near (knob, 0.5) && near (both, 0.25), (juce::String ("play start on a ") + name).toRawUTF8());
         }
+        // A slice and a file play by the same rules: chords, mono, fades, velocity, loops.
+        {
+            auto setKnob = [&] (const char* id, float v) { proc.apvts.getParameter (id)->setValueNotifyingHost (v); };
+            auto only = [&] (const std::vector<chop::ms::Zone>& some) {
+                for (auto z : all)
+                {
+                    z.mute = true;
+                    for (const auto& k : some)
+                        if (k.id == z.id)
+                            z = k;
+                    instrument.setZone (z);
+                }
+                waitFor ([] { return false; }, 0.15);
+            };
+            auto peakOf = [&] (int blocks) {
+                float p = 0.0f;
+                for (int b = 0; b < blocks; ++b)
+                {
+                    block.clear();
+                    proc.processBlock (block, none);
+                    p = juce::jmax (p, block.getMagnitude (0, 512));
+                }
+                return p;
+            };
+            auto play = [&] (int velocity) {
+                proc.triggerMultiFromUI (60, velocity);
+                const float p = peakOf (4);
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (300);
+                return p;
+            };
+            auto voices = [&] {
+                int n = proc.sampler.activeVoices();
+                for (const auto& h : proc.getMultiHeads())
+                    n += h.zone.load() != 0 ? 1 : 0;
+                return n;
+            };
+            auto chord = [&] (int second) {
+                proc.triggerMultiFromUI (60, 100);
+                peakOf (3);
+                proc.triggerMultiFromUI (second, 100);
+                peakOf (5);
+                const int n = voices();
+                proc.triggerMultiFromUI (60, 0);
+                proc.triggerMultiFromUI (second, 0);
+                peakOf (300);
+                return n;
+            };
+            auto wide = [] (chop::ms::Zone z) {
+                z.key = { 30, 100, 0, 0 };
+                z.root = 60;
+                z.play = -1;
+                return z;
+            };
+            const auto file = wide (own), slice = wide (firstSlice);
+            setKnob ("msVelocity", 0.5f);
+            for (auto [zone, name] : { std::pair<chop::ms::Zone, const char*> { slice, "slice" }, { file, "file" } })
+            {
+                auto expect = [&] (bool ok, const char* what) { check (ok, (juce::String (what) + " on a " + name).toRawUTF8()); };
+                only ({ zone });
+                const int poly = chord (67);
+                setKnob ("msMono", 1.0f);
+                const int mono = chord (67);
+                setKnob ("msMono", 0.0f);
+                const float soft = play (20), plain = play (100), hard = play (127);
+                setKnob ("msVelocity", 0.0f);
+                const float softFlat = play (20), hardFlat = play (127);
+                setKnob ("msVelocity", 0.5f);
+                auto faded = zone;
+                faded.select = { 0.0f, 0.9f, 0.0f, 0.8f };
+                only ({ faded });
+                setKnob ("msSelect", 0.7f);
+                const float bySelect = play (100);
+                setKnob ("msSelect", 0.0f);
+                faded = zone;
+                faded.key = { 60, 100, 9, 0 };
+                only ({ faded });
+                const float byKey = play (100);
+                std::printf ("rules, %s: poly %d mono %d | velocity %.3f %.3f %.3f, off %.3f %.3f | select fade %.3f of %.3f, key fade %.3f\n", name, poly, mono, soft, plain,
+                             hard, softFlat, hardFlat, bySelect, plain, byKey);
+                expect (poly == 2 && mono == 1, "chords, and mono");
+                expect (std::abs (soft / hard - 0.579f) < 0.02f && std::abs (softFlat - hardFlat) < 0.002f, "velocity");
+                expect (std::abs (bySelect - 0.25f * plain) < 0.01f && std::abs (byKey - 0.1f * plain) < 0.01f, "fades");
+
+                // A loop inside it, held for longer than the sample: it goes on, and stays in the loop.
+                auto looped = zone;
+                const auto rate = chop::ms::find (instrument.getModel().assets, zone.asset)->rate;
+                looped.loop = true;
+                looped.loopStart = zone.start + (int64_t) (0.2 * rate);
+                looped.loopEnd = zone.start + (int64_t) (0.3 * rate);
+                auto loopPad = proc.getPad (0);
+                if (zone.chop >= 0)
+                {
+                    loopPad.mode = chop::PadMode::Loop;
+                    proc.setPad (0, loopPad);
+                }
+                only ({ looped });
+                panel.tick(); // the link to the pad must leave the loop alone
+                waitFor ([] { return false; }, 0.15);
+                const auto kept = *chop::ms::find (instrument.getModel().zones, zone.id);
+                proc.triggerMultiFromUI (60, 100);
+                peakOf (40);
+                double lowest = 1.0e9, highest = 0.0;
+                float quietest = 1.0f;
+                for (int b = 0; b < 300; ++b) // 3.2 s
+                {
+                    quietest = juce::jmin (quietest, peakOf (2));
+                    double at = proc.getPlayhead() * rate;
+                    for (const auto& h : proc.getMultiHeads())
+                        if (h.zone.load() == zone.id)
+                            at = h.frame.load();
+                    lowest = juce::jmin (lowest, at);
+                    highest = juce::jmax (highest, at);
+                }
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (300);
+                std::printf ("loop, %s: %.3f to %.3f s, quietest %.3f, voices after %d\n", name, (lowest - (double) zone.start) / rate, (highest - (double) zone.start) / rate, quietest, voices());
+                expect (kept.loop && kept.loopStart == looped.loopStart && kept.loopEnd == looped.loopEnd, "loop points stay");
+                expect (lowest >= (double) looped.loopStart - 600.0 && highest <= (double) looped.loopEnd + 600.0 && highest - lowest > 0.06 * rate && quietest > 0.02f && voices() == 0,
+                        "the loop plays");
+                if (zone.chop >= 0)
+                {
+                    loopPad.mode = chop::PadMode::Gate;
+                    proc.setPad (0, loopPad);
+                }
+            }
+            // Two different slices together.
+            auto second = *std::find_if (all.begin(), all.end(), [] (const auto& z) { return z.chop == 2; });
+            auto first = slice;
+            first.key = { 60, 60, 0, 0 };
+            second.key = { 61, 61, 0, 0 };
+            second.root = 61;
+            only ({ first, second });
+            proc.triggerMultiFromUI (60, 100);
+            peakOf (2);
+            proc.triggerMultiFromUI (61, 100);
+            peakOf (3);
+            check (voices() == 2, "two slices at once");
+            proc.triggerMultiFromUI (60, 0);
+            proc.triggerMultiFromUI (61, 0);
+            for (const auto& z : all)
+                instrument.setZone (z);
+            panel.tick();
+            waitFor ([] { return false; }, 0.15);
+            peakOf (300);
+        }
+
         // The envelopes: on a slice and on a file of its own.
         {
             instrument.setZone (own);

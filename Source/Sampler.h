@@ -314,7 +314,7 @@ public:
         filterSmoothed.fill (0.0f);
     }
 
-    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1, double semis = 0.0, double from = 0.0, bool shaped = false)
+    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1, const ms::SliceNote* slice = nullptr)
     {
         if (c.rendered == nullptr || c.pads == nullptr || c.rendered->length() == 0)
             return;
@@ -345,14 +345,15 @@ public:
         {
             if (! v.active)
                 continue;
-            const bool samePad = v.pad == pad && ! c.g.keysMode;
+            // For the multisampler a slice is played like any sample: several keys at once.
+            const bool samePad = v.pad == pad && ! c.g.keysMode && (slice == nullptr || (v.note == note && v.channel == channel));
             const bool group = p.choke != 0 && v.choke == p.choke;
             const bool sameKey = c.g.keysMode && v.note == note && v.channel == channel;
-            if (c.g.mono || samePad || group || sameKey)
+            if ((c.g.mono && slice == nullptr) || samePad || group || sameKey)
                 v.fastRelease (sr);
         }
         // In mono a pad also takes over from the transport, so the song never plays twice.
-        if (c.g.mono)
+        if (c.g.mono && slice == nullptr)
             stopPreview();
 
         auto& v = freeVoice();
@@ -420,22 +421,33 @@ public:
 
         if (p.repitch)
             v.inc *= p.speed();
-        if (semis != 0.0)
-            v.inc *= std::pow (2.0, semis / 12.0);
+        if (slice != nullptr && slice->semis != 0.0)
+            v.inc *= std::pow (2.0, slice->semis / 12.0);
         v.pos = v.reverse ? std::max (v.startPos, v.endPos - 1.0) : v.startPos;
-        if (from > 0.0) // part of the way in
-            v.pos += ((v.reverse ? v.startPos : std::max (v.startPos, v.endPos - 1.0)) - v.pos) * std::min (from, 1.0);
+        v.loopFrom = v.startPos;
+        v.loopTo = v.endPos;
+        if (slice != nullptr)
+        {
+            if (slice->from > 0.0) // part of the way in
+                v.pos += ((v.reverse ? v.startPos : std::max (v.startPos, v.endPos - 1.0)) - v.pos) * std::min (slice->from, 1.0);
+            const double length = v.endPos - v.startPos, a = std::clamp (slice->loopFrom, 0.0, 1.0), b = std::clamp (slice->loopTo, 0.0, 1.0);
+            if ((b - a) * length >= 32.0)
+            {
+                v.loopFrom = v.startPos + a * length;
+                v.loopTo = v.startPos + b * length;
+            }
+        }
         if (v.reverse)
             v.inc = -v.inc;
 
-        const float velGain = 1.0f - c.g.velocity * (1.0f - velocity);
+        const float velGain = slice != nullptr ? slice->gain : 1.0f - c.g.velocity * (1.0f - velocity);
         const float g = std::pow (10.0f, p.gainDb / 20.0f) * velGain;
         const float pan = std::clamp (p.pan, -1.0f, 1.0f);
         v.gainL = g * std::cos ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
         v.gainR = g * std::sin ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
         v.attackStep = 1.0f / std::max (1.0f, (p.attackMs + c.g.attackMs) * 0.001f * (float) sr);
         v.releaseSamples = std::max (1.0f, (p.releaseMs + c.g.releaseMs) * 0.001f * (float) sr);
-        if (shaped) // the pad's own times where they are longer
+        if (slice != nullptr) // the pad's own times where they are longer
         {
             v.shaped = true;
             v.attackStep = 1.0f / std::max (1.0f, std::max (p.attackMs, shape.amp.attackMs) * 0.001f * (float) sr);
@@ -531,6 +543,14 @@ public:
                 v.pedalHeld = false;
                 v.fastRelease (sr);
             }
+    }
+
+    // The multisampler's mono mode.
+    void cutSlices()
+    {
+        for (auto& v : voices)
+            if (v.active && v.shaped)
+                v.fastRelease (sr);
     }
 
     // How much audio can still come out: the longest ringing voice (or the transport) plus its
@@ -671,6 +691,7 @@ private:
         float filter = 0.0f;
         std::array<detail::Svf, 2> svf {};
         double pos = 0, inc = 1, startPos = 0, endPos = 0;
+        double loopFrom = 0, loopTo = 0; // within them
         float gainL = 1, gainR = 1;
         float env = 0, attackStep = 1, releaseSamples = 1, releaseStep = 0;
         uint32_t stemMask = 0xffffffffu;
@@ -898,16 +919,19 @@ private:
         for (int i = 0; i < n; ++i)
         {
             // Loop wraps; other modes stop at the slice edge.
-            if (v.inc > 0 ? v.pos >= v.endPos : v.pos < v.startPos)
+            // For the multisampler a loop also goes on through the release, as its own do.
+            const bool looping = v.mode == PadMode::Loop && (! v.released || v.shaped) && v.loopTo > v.loopFrom;
+            const double low = looping ? v.loopFrom : v.startPos, high = looping ? v.loopTo : v.endPos;
+            if (v.inc > 0 ? v.pos >= high : v.pos < low)
             {
-                if (v.mode == PadMode::Loop && ! v.released && v.endPos > v.startPos)
+                if (looping)
                 {
-                    const double span = v.endPos - v.startPos;
+                    const double span = high - low;
                     v.pos += v.reverse ? span : -span;
-                    if (v.pos < v.startPos || v.pos >= v.endPos)
+                    if (v.pos < low || v.pos >= high)
                     {
-                        const double offset = std::fmod (v.pos - v.startPos, span);
-                        v.pos = (offset < 0.0 ? v.endPos : v.startPos) + offset;
+                        const double offset = std::fmod (v.pos - low, span);
+                        v.pos = (offset < 0.0 ? high : low) + offset;
                     }
                 }
                 else
@@ -947,7 +971,7 @@ private:
             }
 
             float edge = 1.0f;
-            if (v.mode != PadMode::Loop || v.released)
+            if (! looping)
             {
                 const double left = v.inc > 0 ? v.endPos - v.pos : v.pos - v.startPos;
                 if (left < edgeFade)
