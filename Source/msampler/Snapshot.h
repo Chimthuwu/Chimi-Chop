@@ -28,6 +28,8 @@ struct PlayZone
     int8_t chop = -1;     // see Zone
     bool audible = true; // after mutes and solos, its own and its group's
     int16_t mapping = -1, roundRobin = -1, layer = -1; // dense slots, -1 for none
+    bool pingPong = false, oneShot = false; // see Zone
+    float loopFade = 0.0f;
 };
 
 struct Snapshot
@@ -94,6 +96,9 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
         p.gain = std::pow (10.0f, z.gainDb / 20.0f);
         p.pan = z.pan;
         p.reverse = z.reverse;
+        p.pingPong = z.pingPong;
+        p.loopFade = z.loopFade;
+        p.oneShot = z.oneShot;
         p.chop = (int8_t) z.chop;
         p.mapping = slotOf (mappingIds, z.mappingGroup);
         p.layer = slotOf (layerIds, z.layer);

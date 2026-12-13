@@ -18,7 +18,7 @@ namespace chop::ms
 {
 constexpr int kStateFormat = 1;
 // The project loader refuses a project over 256 KB outright, the chopper's part included.
-constexpr int kStateQuota = 192 * 1024;
+constexpr int kStateQuota = 208 * 1024;
 extern const juce::Identifier kStateTag;
 
 enum class Engine { Chopper, Multisampler };

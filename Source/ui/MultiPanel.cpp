@@ -821,7 +821,7 @@ class MultiPanel::Wave : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit Wave (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
+        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half: its dot sets the crossfade, Alt-drag moves all of it. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
     }
 
     void paint (juce::Graphics& g) override
@@ -881,6 +881,21 @@ public:
             const float a = xOf (z->loopStart), b = xOf (loopEndOf (*z));
             g.setColour (theme.accent().withAlpha (0.13f));
             g.fillRect (juce::Rectangle<float>::leftTopRightBottom (a, mid, b, waveHeight()));
+            if (! z->pingPong)
+            {
+                // The crossfade: where the end of the loop fades out, and a dot to drag.
+                const float seam = z->reverse ? a : b, dot = fadeX (*z);
+                juce::Path fade;
+                fade.addTriangle (dot, mid + fadeTop, seam, mid + fadeTop, seam, waveHeight());
+                g.setColour (theme.accent().withAlpha (0.22f));
+                g.fillPath (fade);
+                g.setColour (theme.accent());
+                g.drawLine (dot, mid + fadeTop, seam, waveHeight(), 1.2f);
+                g.setColour (theme.panelSunken());
+                g.fillEllipse (dot - 4.5f, mid + fadeTop - 4.5f, 9.0f, 9.0f);
+                g.setColour (theme.accent());
+                g.drawEllipse (dot - 4.0f, mid + fadeTop - 4.0f, 8.0f, 8.0f, 1.6f);
+            }
             marker (g, a, theme.accent(), false, true);
             marker (g, b, theme.accent(), false, false);
         }
@@ -920,6 +935,12 @@ public:
     {
         owner.focusEditor();
         handle = handleAt (e.position);
+        if (const auto* z = owner.primary(); handle == none && e.mods.isAltDown() && z != nullptr && z->loop && e.position.y > waveHeight() * 0.5f
+                                             && e.position.y < waveHeight() && e.position.x > xOf (z->loopStart) && e.position.x < xOf (loopEndOf (*z)))
+        {
+            handle = loopMove;
+            loopWas = { z->loopStart, loopEndOf (*z) };
+        }
         if (handle != none)
             owner.checkpoint();
         viewLenFrom = viewLen;
@@ -959,6 +980,18 @@ public:
         }
         if (handle == loopStart) z.loopStart = juce::jlimit<int64_t> (z.start, juce::jmax<int64_t> (z.start, loopEnd - gap), at);
         if (handle == loopFinish) z.loopEnd = at >= end ? -1 : juce::jmax<int64_t> (juce::jmax (z.start, z.loopStart) + gap, at);
+        if (handle == loopFade)
+        {
+            const double seam = (double) (z.reverse ? z.loopStart : loopEnd), most = ms::loopFade (outsideOf (z), (double) (loopEnd - z.loopStart), 1.0).frames;
+            z.loopFade = (float) juce::jlimit (0.0, 1.0, (z.reverse ? (double) at - seam : seam - (double) at) / juce::jmax (1.0, most));
+        }
+        if (handle == loopMove)
+        {
+            const auto length = loopWas.second - loopWas.first;
+            const auto by = (int64_t) (viewStart + e.position.x * viewLen / juce::jmax (1, getWidth()) - grabbed);
+            z.loopStart = juce::jlimit<int64_t> (z.start, juce::jmax<int64_t> (z.start, end - length), loopWas.first + by);
+            z.loopEnd = z.loopStart + length >= end ? -1 : z.loopStart + length;
+        }
         owner.setZones ({ z });
     }
 
@@ -989,7 +1022,8 @@ public:
     }
 
 private:
-    enum Handle { none, start, finish, loopStart, loopFinish, playStart };
+    enum Handle { none, start, finish, loopStart, loopFinish, playStart, loopFade, loopMove };
+    static constexpr float fadeTop = 8.0f;
     static constexpr float flagTop = 14.0f, flagWidth = 11.0f, flagHeight = 13.0f;
     static constexpr int timesHeight = 18;
     const juce::Colour playColour { 0xffffd84a };
@@ -1048,6 +1082,13 @@ private:
     int64_t endOf (const Zone& z) const { return z.end < 0 ? frames : juce::jmin (z.end, frames); }
     int64_t loopEndOf (const Zone& z) const { return z.loopEnd < 0 ? endOf (z) : juce::jmin (z.loopEnd, endOf (z)); }
 
+    double outsideOf (const Zone& z) const { return (double) (z.reverse ? endOf (z) - loopEndOf (z) : z.loopStart - z.start); }
+    float fadeX (const Zone& z) const
+    {
+        const auto frames1 = (int64_t) ms::loopFade (outsideOf (z), (double) (loopEndOf (z) - z.loopStart), (double) z.loopFade).frames;
+        return xOf (z.reverse ? z.loopStart + frames1 : loopEndOf (z) - frames1);
+    }
+
     Handle handleAt (juce::Point<float> p) const
     {
         const auto* z = owner.primary();
@@ -1060,6 +1101,8 @@ private:
         if (p.y >= flagTop - 1.0f && p.y <= flagTop + flagHeight + 1.0f && ahead >= -4.0f && ahead <= flagWidth + 2.0f)
             return playStart;
         const bool lower = z->loop && p.y > waveHeight() * 0.5f;
+        if (lower && ! z->pingPong && p.getDistanceFrom ({ fadeX (*z), waveHeight() * 0.5f + fadeTop }) < 9.0f)
+            return loopFade;
         const float a = std::abs (p.x - xOf (lower ? z->loopStart : z->start)), b = std::abs (p.x - xOf (lower ? loopEndOf (*z) : endOf (*z)));
         if (std::abs (p.x - play) < juce::jmin (6.0f, a, b))
             return playStart;
@@ -1082,6 +1125,7 @@ private:
     int64_t frames = 0;
     double viewStart = 0.0, viewLen = 1.0, viewLenFrom = 1.0, grabbed = 0.0;
     Handle handle = none;
+    std::pair<int64_t, int64_t> loopWas;
     std::vector<float> heads; // frames
 };
 
@@ -1418,15 +1462,15 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     setUpLabel (zoneInfo, textSmall, false, textMid);
 
     addAndMakeVisible (importMode);
-    importMode.addItem ("Note in file name (middle C = C3)", (int) ImportMode::NamesC3);
-    importMode.addItem ("Note in file name (middle C = C4)", (int) ImportMode::NamesC4);
+    importMode.addItem ("By name (C3)", (int) ImportMode::NamesC3);
+    importMode.addItem ("By name (C4)", (int) ImportMode::NamesC4);
     importMode.addItem ("One key each", (int) ImportMode::OneKeyEach);
-    importMode.addItem ("Split by velocity", (int) ImportMode::VelocitySplit);
-    importMode.addItem ("Layer (all together)", (int) ImportMode::Layers);
-    importMode.addItem ("Round robin (take turns)", (int) ImportMode::RoundRobin);
-    importMode.addItem ("Select (the knob picks one)", (int) ImportMode::Select);
+    importMode.addItem ("Velocity split", (int) ImportMode::VelocitySplit);
+    importMode.addItem ("Layer", (int) ImportMode::Layers);
+    importMode.addItem ("Round robin", (int) ImportMode::RoundRobin);
+    importMode.addItem ("SELECT knob", (int) ImportMode::Select);
     importMode.setSelectedId ((int) ImportMode::NamesC3, juce::dontSendNotification);
-    importMode.setTooltip ("Where new samples go. Files without a note in their name get one key each.");
+    importMode.setTooltip ("Where new samples go. By name: on the note in the file's name, where middle C is C3 or C4. Velocity split: harder hits play the next file. Layer: all together. Round robin: they take turns. SELECT knob: it picks one. Files without a note in their name get one key each.");
 
     addAndMakeVisible (replaceBtn);
     replaceBtn.setTooltip ("Use another file for this sample, or find a missing one");
@@ -1444,7 +1488,29 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
         };
     };
     setUpToggle (reverseBtn, &Zone::reverse, "Play backwards");
-    setUpToggle (loopBtn, &Zone::loop, "Repeat the loop while the note is held: set it in the waveform's lower half");
+    setUpToggle (loopBtn, &Zone::loop, "Repeat the loop while the note is held: set it in the waveform's lower half. Click again to go back and forth (ping-pong), and again for no loop.");
+    loopBtn.onClick = [this] {
+        if (const auto* z = primary())
+        {
+            const bool on = ! z->loop || ! z->pingPong, back = z->loop && ! z->pingPong;
+            edit ({}, false, [on, back] (Zone& zone) {
+                zone.loop = on;
+                zone.pingPong = back;
+                zone.oneShot = zone.oneShot && ! on;
+            });
+        }
+    };
+    setUpToggle (oneShotBtn, &Zone::oneShot, "Play it to its end, however short the key is held");
+    oneShotBtn.onClick = [this] {
+        if (const auto* z = primary())
+        {
+            const bool on = ! z->oneShot;
+            edit ({}, false, [on] (Zone& zone) {
+                zone.oneShot = on;
+                zone.loop = zone.loop && ! on;
+            });
+        }
+    };
     setUpToggle (muteBtn, &Zone::mute, "Silence this zone");
     setUpToggle (soloBtn, &Zone::solo, "Hear only soloed zones");
     for (auto [b, by] : { std::pair<juce::TextButton*, int> { &prevBtn, -1 }, { &nextBtn, 1 } })
@@ -1457,8 +1523,8 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     turnsBtn.setTooltip ("The selected zones take turns, one a note, on the keys of the last one clicked. Click again to split them up.");
     turnsBtn.onClick = [this] { toggleRoundRobin(); };
 
-    const std::pair<const char*, const char*> params[] = { { "VOLUME", "msGain" }, { "PLAY START", "msPlay" }, { "SELECT", "msSelect" }, { "PITCH", "msPitch" } };
-    const char* units[] = { " dB", " %", " %", " st" };
+    const std::pair<const char*, const char*> params[] = { { "VOLUME", "msGain" }, { "PLAY START", "msPlay" }, { "SELECT", "msSelect" }, { "PITCH", "msPitch" }, { "GLIDE", "msGlide" } };
+    const char* units[] = { " dB", " %", " %", " st", " ms" };
     for (size_t i = 0; i < controls.size(); ++i)
     {
         setUpKnob (controls[i], params[i].first);
@@ -1481,6 +1547,11 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
         strip->repaint();
     };
     controls[3].slider.getProperties().set ("bipolar", true);
+    controls[4].slider.setTooltip ("How long a note takes to slide there from the pitch of the one before");
+    addAndMakeVisible (liveBtn);
+    liveBtn.setClickingTogglesState (true);
+    liveBtn.setTooltip ("On: SELECT also changes the notes that are sounding, through the samples' SELECT ranges and fades (the 8 nearest). Off: only new notes follow it.");
+    liveAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "msLiveSelect", liveBtn);
 
     // The envelopes: their knobs, left to right, under a graph each.
     struct Shaper
@@ -1506,6 +1577,7 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
         { 2, "DECAY", "msPitchDecay", " ms", "How long it then takes to fall to the sustain level" },
         { 2, "SUSTAIN", "msPitchSustain", " %", "How much of the amount stays while the key is held" },
         { 2, "RELEASE", "msPitchRelease", " ms", "How long it takes to go back once the key is let go" },
+        { 2, "WHEEL", "msBend", " st", "How far the keyboard's pitch wheel bends, up and down" },
     };
     for (const auto& s : shapers)
     {
@@ -1564,10 +1636,13 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     knobs.back()->slider.getProperties().set ("bipolar", true);
     addKnob ("KEY TRACK", 0, 200, 1, 100, false, [] (const Zone& z) { return z.tracking * 100.0; }, [] (Zone& z, double v) { z.tracking = (float) (v / 100.0); },
              "How far the pitch follows the keyboard: 0 plays every key at the same pitch");
-    addKnob ("KEY FADE L", 0, 127, 1, 0, true, [] (const Zone& z) { return z.key.fadeIn; }, [] (Zone& z, double v) { z.key.fadeIn = (int) v; }, "Fades in over this many keys");
-    addKnob ("KEY FADE R", 0, 127, 1, 0, true, [] (const Zone& z) { return z.key.fadeOut; }, [] (Zone& z, double v) { z.key.fadeOut = (int) v; }, "Fades out over this many keys");
-    addKnob ("VEL FADE L", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeIn; }, [] (Zone& z, double v) { z.velocity.fadeIn = (int) v; }, "Fades in over this many velocities");
-    addKnob ("VEL FADE H", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeOut; }, [] (Zone& z, double v) { z.velocity.fadeOut = (int) v; }, "Fades out over this many velocities");
+    addKnob ("LOOP FADE", 0, 100, 1, 0, false, [] (const Zone& z) { return z.loopFade * 100.0; }, [] (Zone& z, double v) { z.loopFade = (float) (v / 100.0); },
+             "Blends the end of the loop into its start, so it doesn't click");
+    loopFadeKnob = knobs.back().get();
+    addKnob ("KEY IN", 0, 127, 1, 0, true, [] (const Zone& z) { return z.key.fadeIn; }, [] (Zone& z, double v) { z.key.fadeIn = (int) v; }, "Key fade in: how many keys it takes from its lowest key to full level");
+    addKnob ("KEY OUT", 0, 127, 1, 0, true, [] (const Zone& z) { return z.key.fadeOut; }, [] (Zone& z, double v) { z.key.fadeOut = (int) v; }, "Key fade out: how many keys it takes to fade towards its highest key");
+    addKnob ("VEL IN", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeIn; }, [] (Zone& z, double v) { z.velocity.fadeIn = (int) v; }, "Velocity fade in: how many steps it takes from its softest hit to full level");
+    addKnob ("VEL OUT", 0, 126, 1, 0, true, [] (const Zone& z) { return z.velocity.fadeOut; }, [] (Zone& z, double v) { z.velocity.fadeOut = (int) v; }, "Velocity fade out: how many steps it takes to fade towards its hardest hit");
     addKnob ("SELECT LO", 0, 100, 1, 0, true, [] (const Zone& z) { return z.select.lo * 100.0; }, [=] (Zone& z, double v) { moveLo (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at least here");
     addKnob ("SELECT HI", 0, 100, 1, 100, true, [] (const Zone& z) { return z.select.hi * 100.0; }, [=] (Zone& z, double v) { moveHi (z.select, (float) (v / 100.0)); }, "It plays while the SELECT knob at the top is at most here");
     showEnvelopes (proc.multiEnvelopeView);
@@ -2031,6 +2106,7 @@ ms::Zone MultiPanel::fromPad (Zone z, int index) const
     z.reverse = pad.reverse;
     // Whether it loops is the pad's; which part does is kept here, for as long as it is inside the slice.
     z.loop = pad.mode == PadMode::Loop;
+    z.oneShot = pad.mode == PadMode::Trigger;
     const auto last = z.end < 0 ? ms::kMaxFrame : z.end;
     if (z.loopStart < z.start || z.loopStart > last - ms::kMinLoopFrames)
     {
@@ -2093,7 +2169,7 @@ void MultiPanel::editPads (const std::vector<Zone>& zones)
             continue;
         ms::sanitise (z);
         const auto old = fromPad (z, z.chop);
-        if (z.start == old.start && z.end == old.end && z.gainDb == old.gainDb && z.pan == old.pan && z.reverse == old.reverse && z.loop == old.loop)
+        if (z.start == old.start && z.end == old.end && z.gainDb == old.gainDb && z.pan == old.pan && z.reverse == old.reverse && z.loop == old.loop && z.oneShot == old.oneShot)
             continue;
         const double rate = sample->fileRate, length = sample->lengthSec();
         proc.updatePads ({ z.chop }, [&] (Pad& p) {
@@ -2102,7 +2178,7 @@ void MultiPanel::editPads (const std::vector<Zone>& zones)
             if (z.gainDb != old.gainDb) p.gainDb = z.gainDb;
             if (z.pan != old.pan) p.pan = z.pan;
             if (z.reverse != old.reverse) p.reverse = z.reverse;
-            if (z.loop != old.loop) p.mode = z.loop ? PadMode::Loop : PadMode::Gate;
+            if (z.loop != old.loop || z.oneShot != old.oneShot) p.mode = z.loop ? PadMode::Loop : z.oneShot ? PadMode::Trigger : PadMode::Gate;
         }, "Edit slice in the multisampler");
     }
 }
@@ -2528,7 +2604,7 @@ void MultiPanel::showEnvelopes (bool on)
 {
     proc.multiEnvelopeView = on;
     envelopesBtn.setToggleState (on, juce::dontSendNotification);
-    for (auto* c : std::initializer_list<juce::Component*> { wave.get(), &zoneLabel, &zoneInfo, &reverseBtn, &loopBtn, &muteBtn, &soloBtn, &turnsBtn, &replaceBtn, &prevBtn, &nextBtn })
+    for (auto* c : std::initializer_list<juce::Component*> { wave.get(), &zoneLabel, &zoneInfo, &reverseBtn, &loopBtn, &oneShotBtn, &muteBtn, &soloBtn, &turnsBtn, &replaceBtn, &prevBtn, &nextBtn })
         c->setVisible (! on);
     for (auto& k : knobs)
     {
@@ -2765,12 +2841,14 @@ void MultiPanel::refresh()
         if (z != nullptr)
             k->slider.setValue (k->get (*z), juce::dontSendNotification);
     }
-    for (auto [b, on] : { std::pair<juce::TextButton*, bool> { &reverseBtn, z != nullptr && z->reverse }, { &loopBtn, z != nullptr && z->loop },
+    for (auto [b, on] : { std::pair<juce::TextButton*, bool> { &reverseBtn, z != nullptr && z->reverse }, { &loopBtn, z != nullptr && z->loop }, { &oneShotBtn, z != nullptr && z->oneShot },
                           { &muteBtn, z != nullptr && z->mute }, { &soloBtn, z != nullptr && z->solo } })
     {
         b->setEnabled (z != nullptr);
         b->setToggleState (on, juce::dontSendNotification);
     }
+    loopBtn.setButtonText (z != nullptr && z->loop && z->pingPong ? "PING-PONG" : "LOOP");
+    loopFadeKnob->slider.setEnabled (z != nullptr && z->loop && ! z->pingPong);
     turnsBtn.setEnabled (z != nullptr && (z->roundRobin != 0 || selection.size() > 1));
     turnsBtn.setToggleState (z != nullptr && z->roundRobin != 0, juce::dontSendNotification);
     replaceBtn.setEnabled (z != nullptr && z->chop < 0); // a slice's file is the chopper's track
@@ -2848,13 +2926,15 @@ void MultiPanel::resized()
 
     toolArea = r.removeFromTop (84);
     auto tools = toolArea.reduced (12, 6);
-    auto side = tools.removeFromRight (112).withSizeKeepingCentre (112, 60);
+    auto side = tools.removeFromRight (148).withSizeKeepingCentre (148, 60);
     envelopesBtn.setBounds (side.removeFromTop (28));
-    monoBtn.setBounds (side.removeFromBottom (26));
+    side = side.removeFromBottom (26);
+    monoBtn.setBounds (side.removeFromLeft (54));
+    liveBtn.setBounds (side.withTrimmedLeft (4));
     tools.removeFromRight (8);
-    auto mains = tools.removeFromRight (72 * (int) controls.size());
+    auto mains = tools.removeFromRight (66 * (int) controls.size());
     for (auto& k : controls)
-        placeKnob (k, mains.removeFromLeft (72).reduced (1, 0));
+        placeKnob (k, mains.removeFromLeft (66).reduced (1, 0));
     tools.removeFromRight (6);
     tools = tools.withSizeKeepingCentre (tools.getWidth(), 52);
     auto labels = tools.removeFromTop (22);
@@ -2912,7 +2992,7 @@ void MultiPanel::resized()
 
     auto zone = zoneArea.reduced (12, 8);
     auto header = zone.removeFromTop (28);
-    for (auto* b : { &replaceBtn, &turnsBtn, &soloBtn, &muteBtn, &loopBtn, &reverseBtn })
+    for (auto* b : { &replaceBtn, &turnsBtn, &soloBtn, &muteBtn, &oneShotBtn, &loopBtn, &reverseBtn })
     {
         b->setBounds (header.removeFromRight (b == &replaceBtn || b == &turnsBtn ? 108 : 74).reduced (0, 1));
         header.removeFromRight (6);

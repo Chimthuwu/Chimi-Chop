@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 
+#include "msampler/Types.h"
+
 // The multisampler's sound shaping, the same for its own voices and for the chopper's when it plays
 // slices: the settings, and what each voice keeps. Framework-free, no allocation.
 namespace chop::ms
@@ -35,7 +37,13 @@ struct SliceNote
     double semis = 0.0;                  // off its own pitch
     double from = 0.0;                   // where it starts, in the direction it plays
     double loopFrom = 0.0, loopTo = 1.0; // what repeats, if the pad loops
+    bool pingPong = false;
+    float loopFade = 0.0f;               // see Zone
     float gain = 1.0f;                   // of the zone's fades and the velocity
+    bool live = false;                   // Select goes on setting its level, by this range
+    SelectRange select;
+    float glide = 0.0f, glideMs = 0.0f;  // semitones off its pitch at first, and for how long
+    uint64_t trigger = 0;                // of the note: slices of one note don't cut each other
 };
 
 // amount 0: every hit is as loud; 1: as loud as its velocity.
@@ -91,9 +99,21 @@ public:
         pitchEnvelope.release();
     }
 
-    // Before every n samples, a few dozen at most. Returns what to multiply the playing speed by.
-    double prepare (const Shape& s, int n, double rate)
+    // Starts this many semitones off and gets to the note's pitch in that time.
+    void startGlide (float semis, float ms)
     {
+        glide = ms > 0.0f ? (double) semis : 0.0;
+        glidePerMs = ms > 0.0f ? (double) semis / (double) ms : 0.0;
+    }
+
+    // Before every n samples, a few dozen at most. Returns what to multiply the playing speed by.
+    // `bendTo` is where the pitch wheel is, in semitones.
+    double prepare (const Shape& s, int n, double rate, double bendTo = 0.0)
+    {
+        bend = bent && std::abs (bendTo - bend) > 1.0e-4 ? bend + (bendTo - bend) * (1.0 - std::exp (-n / (0.005 * rate))) : bendTo;
+        bent = true;
+        const double off = glide + bend, step1 = glidePerMs * 1000.0 * n / rate;
+        glide = std::abs (glide) > std::abs (step1) ? glide - step1 : 0.0;
         const float f = filterEnvelope.next (s.filter, n, rate), p = pitchEnvelope.next (s.pitch, n, rate);
         const bool was = filtering;
         filtering = s.filters();
@@ -110,7 +130,8 @@ public:
             damping = 1.41421356f * (1.0f - s.resonance) + 0.07f * s.resonance;
             highPass = s.highPass;
         }
-        return s.pitchSemis != 0.0f ? std::exp2 ((double) (p * s.pitchSemis) / 12.0) : 1.0;
+        const double semis = off + (double) (p * s.pitchSemis);
+        return semis != 0.0 ? std::exp2 (semis / 12.0) : 1.0;
     }
 
     // Each sample.
@@ -140,6 +161,7 @@ private:
     ModEnvelope filterEnvelope, pitchEnvelope;
     std::array<State, 2> state {};
     float g = 0.0f, step = 0.0f, damping = 1.41421356f;
-    bool filtering = false, highPass = false;
+    bool filtering = false, highPass = false, bent = false;
+    double glide = 0.0, glidePerMs = 0.0, bend = 0.0; // semitones
 };
 } // namespace chop::ms

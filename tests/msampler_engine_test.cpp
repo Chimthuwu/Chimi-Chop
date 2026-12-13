@@ -870,6 +870,10 @@ void torture()
         z.start = below (100);
         z.loopStart = below (150);
         z.loopEnd = below (2) == 0 ? -1 : 150 + below (400);
+        z.pingPong = below (3) == 0;
+        z.loopFade = below (2) == 0 ? 0.0f : (float) below (101) / 100.0f;
+        z.oneShot = below (5) == 0;
+        z.select = { (float) below (50) / 100.0f, (float) (50 + below (51)) / 100.0f, (float) below (50) / 100.0f, (float) below (50) / 100.0f };
     }
     t.publish();
     bool sane = true;
@@ -884,11 +888,16 @@ void torture()
             t.publish();
         }
         t.controls = { (float) below (100) / 100.0f, (float) below (101) / 100.0f, (float) (below (481) - 240) / 10.0f, (float) (1 + below (20)), (float) (1 + below (300)) };
+        t.controls.live = b / 500 % 2 == 1;
+        t.controls.mono = below (20) == 0;
+        t.controls.glideMs = below (2) == 0 ? 0.0f : (float) below (500);
         const int size = 1 + below (300), events = below (6);
         t.block (size, [&] {
             for (int e = 0; e < events; ++e)
             {
                 const int kind = below (12), ch = 1 + below (3);
+                if (below (8) == 0)
+                    t.player.setBend (ch, (float) (below (2001) - 1000) / 1000.0f);
                 if (kind == 0)
                     t.player.setPedal (ch, below (2) == 0);
                 else if (kind == 1 && below (10) == 0)
@@ -910,6 +919,7 @@ void torture()
     }
     CHECK (sane && peak > 0.1f && peak < 100.0f && t.player.getStolenNotes() > 0, "peak %f, %d stolen", peak, (int) t.player.getStolenNotes());
     t.controls.releaseMs = 1.0f;
+    t.block (64, [&] { t.player.allNotesOff(); }); // one-shots don't end by themselves soon enough
     t.silence();
     CHECK (t.player.idle() && t.player.getLedger().size() == 0, "something went on sounding");
     int pins = 0;

@@ -556,7 +556,11 @@ Model fullModel (bool longPaths)
         z.end = kMaxFrame - 1;
         z.loopStart = kMaxFrame - 3;
         z.loopEnd = kMaxFrame - 2;
-        z.reverse = z.loop = z.mute = true;
+        z.reverse = z.loop = z.mute = z.pingPong = true;
+        z.loopFade = 0.4321f;
+        z.oneShot = i % 2 == 0;
+        z.chop = i % 64;
+        z.play = kMaxFrame - 3;
         sanitise (z);
         m.zones.push_back (z);
     }

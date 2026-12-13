@@ -40,13 +40,14 @@ stems you want.
 - **MIDI in.** Channel-aware note handling (the same note on two channels releases independently),
   sustain pedal (CC64), and per-channel all-notes-off. Mono and stereo output tracks both work.
   Every pad's note can be remapped: click the note in the pad inspector, then play the note you
-  want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression and pitch bend are
-  not implemented yet.
+  want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression is not
+  implemented yet, and the pitch wheel only in the multisampler.
 - **Multisampler** (in development, not in 1.3.0). Switch from **CHOPPER** to **MULTI**: your chops are
   its first samples, on their pads' notes, still following the tempo, stems and pad effects. Drop more
   samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
-  view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, loop and play start per
-  sample, and amp, filter and pitch envelopes for the whole instrument.
+  view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, play start, one-shot
+  and loop (with crossfade, or ping-pong) per sample, and envelopes, glide, pitch wheel and poly or
+  mono for the whole instrument.
 - **Undo and redo.** Every edit is reversible, one step per gesture: a cue drag, a multi-pad knob
   move, an auto-chop or a whole kit load is a single **Cmd/Ctrl+Z** (**Shift+Cmd/Ctrl+Z** redoes).
 - **Kits.** **KIT ▸ Save kit** writes the pad layout (cues, levels, pitch, envelopes, stem masks,

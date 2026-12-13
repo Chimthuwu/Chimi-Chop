@@ -400,6 +400,25 @@ void parse (const juce::ValueTree& t, Model& m, Engine& engine, juce::StringArra
             }
         }
     }
+    if (t.hasProperty ("loops"))
+    {
+        Reader r (t, "loops", (size_t) kMaxZones, 4);
+        for (size_t i = 0; i < r.count; ++i)
+        {
+            const auto id = r.id();
+            const bool pingPong = r.flag();
+            const float fade = r.steps (kUnitSteps);
+            const bool oneShot = r.flag();
+            r.record();
+            if (auto* z = find (m.zones, id))
+            {
+                z->pingPong = pingPong;
+                z->loopFade = fade;
+                z->oneShot = oneShot;
+                sanitise (*z);
+            }
+        }
+    }
     fixNext (m.nextAsset, m.assets);
     fixNext (m.nextZone, m.zones);
     for (int kind = 0; kind < kGroupKinds; ++kind)
@@ -460,6 +479,22 @@ juce::ValueTree encodeState (const Model& m, Engine engine, int quota, int* path
                 plays.num (z.play);
             }
         t.setProperty ("plays", juce::String (plays.text), nullptr);
+    }
+    const auto hasLoopExtras = [] (const Zone& z) { return z.pingPong || z.loopFade > 0.0f || z.oneShot; };
+    const auto numLoops = std::count_if (m.zones.begin(), m.zones.end(), hasLoopExtras);
+    if (numLoops > 0)
+    {
+        Writer loops ((size_t) numLoops);
+        for (const auto& z : m.zones)
+            if (hasLoopExtras (z))
+            {
+                loops.record();
+                loops.num (z.id);
+                loops.num (z.pingPong);
+                loops.steps (z.loopFade, kUnitSteps);
+                loops.num (z.oneShot);
+            }
+        t.setProperty ("loops", juce::String (loops.text), nullptr);
     }
 
     std::set<Id> left;

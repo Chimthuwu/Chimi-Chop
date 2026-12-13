@@ -48,6 +48,7 @@ public:
     void distributeSelect (bool together);
     void showList (bool);      // the rows, or else the map
     void showEnvelopes (bool); // or else the sample
+    void select (chop::ms::Id, bool add);
 
     bool handleKey (const juce::KeyPress&);
     bool handleKeyState (bool isDown, bool typing);
@@ -76,7 +77,6 @@ private:
 
     chop::ms::Instrument& instrument() const { return proc.getMultisampler(); }
     const Zone* primary() const; // the zone whose values are shown
-    void select (Id, bool add);
     void importPaths (const juce::StringArray& paths, int key);
     void askJoin (const juce::StringArray& paths, Id target, int key);
     void clearKey (int key); // cuts it out of every zone that has it
@@ -128,10 +128,11 @@ private:
     juce::TextButton addBtn { "ADD SAMPLES" }, deleteBtn { "DELETE" }, clearBtn { "CLEAR" }, distributeBtn { "DISTRIBUTE" }, replaceBtn { "REPLACE FILE" };
     juce::ComboBox importMode;
     juce::Label importLabel, zoneLabel, zoneInfo;
-    juce::TextButton reverseBtn { "REVERSE" }, loopBtn { "LOOP" }, muteBtn { "MUTE" }, soloBtn { "SOLO" }, turnsBtn { "ROUND ROBIN" }, prevBtn { "<" }, nextBtn { ">" }, mapBtn { "GRID" }, listBtn { "LIST" };
+    juce::TextButton reverseBtn { "REVERSE" }, loopBtn { "LOOP" }, oneShotBtn { "ONE SHOT" }, muteBtn { "MUTE" }, soloBtn { "SOLO" }, turnsBtn { "ROUND ROBIN" }, prevBtn { "<" }, nextBtn { ">" }, mapBtn { "GRID" }, listBtn { "LIST" };
     static constexpr size_t playKnob = 1, selectKnob = 2;
-    std::array<Knob, 4> controls;             // the instrument's
+    std::array<Knob, 5> controls;             // the instrument's
     std::vector<std::unique_ptr<Knob>> knobs; // the zone's
+    Knob* loopFadeKnob = nullptr;             // one of them
     std::unique_ptr<Map> map;
     std::unique_ptr<List> list;
     std::unique_ptr<Keyboard> keyboard;
@@ -141,8 +142,8 @@ private:
     std::array<std::vector<std::unique_ptr<Knob>>, 3> shapeKnobs;
     std::array<std::unique_ptr<EnvelopeGraph>, 3> graphs;
     std::array<juce::Label, 3> shapeTitles;
-    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" }, monoBtn { "POLY" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment, monoAttachment;
+    juce::TextButton envelopesBtn { "ENVELOPES" }, filterType { "LOW PASS" }, monoBtn { "POLY" }, liveBtn { "LIVE SELECT" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> filterTypeAttachment, monoAttachment, liveAttachment;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> toolArea, zoneArea;
 

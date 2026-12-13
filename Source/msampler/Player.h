@@ -28,6 +28,9 @@ struct Controls // of the whole instrument
     float play = 0.0f;      // 0..1: how much further in notes start; read when a note starts
     float velocity = 0.0f;  // 0..1: how much harder hits are louder
     bool mono = false;      // a note cuts the ones before it
+    bool live = false;      // select also changes the notes that sound
+    float glideMs = 0.0f;   // from the pitch of the note before
+    float bendRange = 2.0f; // semitones, of the pitch wheel
     Shape shape;            // of its amp envelope only the decay and sustain: the rest is above
 };
 
@@ -75,6 +78,8 @@ public:
     {
         controls = c;
         chops = chopper;
+        const bool selectMoved = controls.live && controls.select != std::exchange (seenSelect, controls.select);
+        bool edited = false;
         snapshot = channel.begin();
         if (snapshot != nullptr && snapshot->gen != seenGen)
         {
@@ -83,10 +88,10 @@ public:
                 roundRobin.clear();
             seenInstrument = snapshot->instrument;
             roundRobin.follow (*snapshot);
-            for (auto& v : voices)
-                if (v.active())
-                    followEdits (v);
+            edited = true;
         }
+        if (sounding > 0 && (edited || selectMoved))
+            followEdits();
         if (idle()) // nothing to glide from
         {
             gain = controls.gain;
@@ -118,10 +123,17 @@ public:
         }
         if (snapshot == nullptr)
             return ledger.silent (trigger);
-        const auto r = resolve (*snapshot, note, velocity, controls.select, roundRobin);
+        const auto r = resolve (*snapshot, note, velocity, controls.select, roundRobin, controls.live);
         droppedZones += (uint64_t) r.dropped;
         if (r.count == 0)
             return ledger.silent (trigger);
+        // Glides come from the note before. Those of a chord, played together, all come from the same.
+        if (lastNote < 0 || (double) (clock - lastNoteAt) > 0.03 * rate)
+        {
+            glideFrom = lastNote;
+            lastNoteAt = clock;
+        }
+        lastNote = note;
         if (controls.mono)
         {
             for (auto& v : voices)
@@ -137,7 +149,7 @@ public:
         {
             const auto& z = *r.items[(size_t) i].zone;
             if (z.chop >= 0 && chops != nullptr
-                && chops->play (z.chop, note, channel, sliceNote (z, note, r.items[(size_t) i].weight * velocityGain (controls.velocity, velocity))))
+                && chops->play (z.chop, note, channel, sliceNote (r.items[(size_t) i], note, velocity, trigger)))
                 continue;
             for (auto& v : voices)
                 if (! v.active())
@@ -164,6 +176,13 @@ public:
             ledger.setPedal (channel - 1, down, [this] (Ledger::Trigger t) { release (t); });
     }
 
+    // -1 to 1
+    void setBend (int channel, float value)
+    {
+        if (channel >= 1 && channel <= 16)
+            bends[(size_t) channel] = std::clamp (value, -1.0f, 1.0f);
+    }
+
     // Channel 0 is every channel. These let go of notes the pedal holds, too.
     void allNotesOff (int channel = 0)
     {
@@ -180,6 +199,7 @@ public:
     void render (float* left, float* right, int n)
     {
         padOffset = 0;
+        clock += (uint64_t) std::max (0, n);
         while (n > 0)
         {
             const int len = std::min (n, kEngineChunk);
@@ -191,8 +211,18 @@ public:
         }
     }
 
+    // Instead of render() while it is idle: time goes on for the notes others play.
+    void skip (int n) { clock += (uint64_t) std::max (0, n); }
+
     // How long it goes on once every key is up.
-    double tailSeconds() const { return sounding > 0 ? controls.releaseMs / 1000.0 : 0.0; }
+    double tailSeconds() const
+    {
+        double t = sounding > 0 ? controls.releaseMs / 1000.0 : 0.0;
+        for (const auto& v : voices)
+            if (v.active() && v.oneShot && ! v.released)
+                t = std::max (t, std::min (30.0, v.head.framesLeft() / (std::max (1.0e-4, v.speed) * rate)));
+        return t;
+    }
 
     // Where its voices are, for display. Any thread.
     struct ShownHead
@@ -220,6 +250,11 @@ private:
         int pad = -1; // whose effects it goes through
         double speed = 1.0; // frames per output sample, without the instrument's pitch
         float weight = 1.0f; // of the note's crossfades and velocity
+        bool oneShot = false, live = false;
+        // For Select when it is live:
+        SelectRange select;
+        float base = 1.0f, now = 1.0f, hit = 1.0f; // the other fades, with Select's, and of the velocity
+        int mapping = -1;
         float gainL = 0.0f, gainR = 0.0f, targetL = 0.0f, targetR = 0.0f;
         double level = 0.0, step = 0.0; // of the envelope, and its change per sample
         bool released = false, cut = false, decaying = false;
@@ -249,12 +284,22 @@ private:
         return (z.reverse ? z.end - 1 - at : at - z.start) / length;
     }
 
-    SliceNote sliceNote (const PlayZone& z, int note, float gainOfNote) const
+    float glideTo (const PlayZone& z, int note) const { return controls.glideMs > 0.0f && glideFrom >= 0 ? (float) (glideFrom - note) * z.tracking : 0.0f; }
+
+    SliceNote sliceNote (const Resolved::Item& item, int note, int velocity, Ledger::Trigger trigger) const
     {
+        const auto& z = *item.zone;
         SliceNote s;
+        s.trigger = trigger;
+        s.live = controls.live;
+        s.select = z.select;
+        s.glide = glideTo (z, note);
+        s.glideMs = controls.glideMs;
+        s.pingPong = z.pingPong;
+        s.loopFade = z.loopFade;
         s.semis = (note - z.root) * (double) z.tracking + z.tune;
         s.from = fractionIn (z);
-        s.gain = gainOfNote;
+        s.gain = (s.live ? item.base : item.weight) * velocityGain (controls.velocity, velocity);
         if (z.loopEnd > z.loopStart)
         {
             const double length = std::max (1, z.end - z.start);
@@ -272,14 +317,40 @@ private:
     }
 
     // Level, pan, mute and solo follow the editor while a note sounds. The rest is for the next note.
-    void followEdits (Voice& v)
+    // So does the level Select gives, when it is live.
+    void followEdits()
     {
-        if (v.instrument != snapshot->instrument)
+        if (snapshot == nullptr)
             return;
         const auto& zones = snapshot->zones;
-        const auto z = std::lower_bound (zones.begin(), zones.end(), v.zone, [] (const PlayZone& a, Id id) { return a.id < id; });
-        if (z != zones.end() && z->id == v.zone)
-            setTarget (v, *z);
+        const auto zoneOf = [&] (const Voice& v) -> const PlayZone* {
+            if (! v.active() || v.instrument != snapshot->instrument)
+                return nullptr;
+            const auto z = std::lower_bound (zones.begin(), zones.end(), v.zone, [] (const PlayZone& a, Id id) { return a.id < id; });
+            return z != zones.end() && z->id == v.zone ? &*z : nullptr;
+        };
+        if (controls.live)
+        {
+            for (auto& v : voices)
+                if (v.active() && v.live)
+                {
+                    if (const auto* z = zoneOf (v))
+                        v.select = z->select;
+                    v.now = v.base * fadeWeight (v.select, controls.select);
+                }
+            for (auto& v : voices)
+                if (v.active() && v.live)
+                {
+                    float total = 0.0f; // as resolve() does
+                    for (const auto& o : voices)
+                        if (v.mapping >= 0 && o.active() && o.live && o.trigger == v.trigger && o.mapping == v.mapping)
+                            total += o.now;
+                    v.weight = v.now / std::max (1.0f, total) * v.hit;
+                }
+        }
+        for (auto& v : voices)
+            if (const auto* z = zoneOf (v))
+                setTarget (v, *z);
     }
 
     void start (Voice& v, const Resolved::Item& item, int note, int channel, int velocity, Ledger::Trigger trigger)
@@ -287,14 +358,36 @@ private:
         const auto& z = *item.zone;
         v = {};
         z.audio->pins.fetch_add (1, std::memory_order_relaxed); // the snapshot still owns it: see SnapshotChannel
-        v.head = { z.audio, firstFrame (z), z.start, z.end, z.loopStart, z.loopEnd, z.reverse, false };
+        v.head = { z.audio, firstFrame (z), z.start, z.end, z.loopStart, z.loopEnd, z.reverse };
+        v.oneShot = z.oneShot;
+        if (v.oneShot)
+            v.head.loopStart = v.head.loopEnd = 0;
+        else if (v.head.loops())
+        {
+            v.head.pingPong = z.pingPong;
+            if (z.loopFade > 0.0f && ! z.pingPong)
+            {
+                const auto f = loopFade (z.reverse ? z.end - z.loopEnd : z.loopStart - z.start, z.loopEnd - z.loopStart, (double) z.loopFade);
+                v.head.fade = f.frames;
+                if (z.reverse)
+                    v.head.loopEnd -= (int) f.shorten;
+                else
+                    v.head.loopStart += (int) f.shorten;
+            }
+        }
         v.trigger = trigger;
         v.zone = z.id;
         v.instrument = snapshot->instrument;
         v.channel = channel;
         v.pad = chops != nullptr && z.key.lo == z.key.hi ? chops->padOfNote (note) : -1;
         v.speed = z.audio->decoded->rate / rate * std::exp2 (((note - z.root) * (double) z.tracking + z.tune) / 12.0);
-        v.weight = item.weight * velocityGain (controls.velocity, velocity);
+        v.hit = velocityGain (controls.velocity, velocity);
+        v.weight = item.weight * v.hit;
+        v.live = controls.live;
+        v.select = z.select;
+        v.base = item.base;
+        v.mapping = z.mapping;
+        v.shape.startGlide (glideTo (z, note), controls.glideMs);
         setTarget (v, z);
         v.gainL = v.targetL;
         v.gainR = v.targetR;
@@ -318,7 +411,7 @@ private:
     void release (Ledger::Trigger t)
     {
         for (auto& v : voices)
-            if (v.active() && v.trigger == t)
+            if (v.active() && v.trigger == t && ! v.oneShot)
                 startRelease (v, controls.releaseMs);
     }
 
@@ -384,7 +477,7 @@ private:
                     float *padL = nullptr, *padR = nullptr;
                     const bool toPad = v.pad >= 0 && chops != nullptr && chops->input (v.pad, padL, padR);
                     std::array<float, kEngineChunk> pl {}, pr {};
-                    renderVoice (v, toPad ? pl.data() : l.data(), toPad ? pr.data() : r.data(), n, bend * v.shape.prepare (controls.shape, n, rate), towards (v.gainL, v.targetL), towards (v.gainR, v.targetR));
+                    renderVoice (v, toPad ? pl.data() : l.data(), toPad ? pr.data() : r.data(), n, bend * v.shape.prepare (controls.shape, n, rate, (double) (bends[(size_t) v.channel] * controls.bendRange)), towards (v.gainL, v.targetL), towards (v.gainR, v.targetR));
                     if (toPad)
                         for (int i = 0; i < n; ++i)
                         {
@@ -468,6 +561,10 @@ private:
     Ledger ledger;
     RoundRobin roundRobin;
     Ledger::Trigger lastTrigger = 0;
+    std::array<float, 17> bends {}; // by channel
+    uint64_t clock = 0, lastNoteAt = 0; // samples
+    int lastNote = -1, glideFrom = -1;
+    float seenSelect = -1.0f;
 
     const Snapshot* snapshot = nullptr; // only between begin() and end()
     uint64_t seenGen = 0;

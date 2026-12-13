@@ -517,8 +517,200 @@ int main (int argc, char** argv)
                     loopPad.mode = chop::PadMode::Gate;
                     proc.setPad (0, loopPad);
                 }
+
+                auto send = [&] (juce::MidiMessage m) {
+                    juce::MidiBuffer one;
+                    one.addEvent (m, 0);
+                    block.clear();
+                    proc.processBlock (block, one);
+                };
+                auto setMode = [&] (chop::PadMode mode) { // a slice's is its pad's
+                    if (zone.chop < 0)
+                        return;
+                    auto pad = proc.getPad (0);
+                    pad.mode = mode;
+                    proc.setPad (0, pad);
+                };
+                auto crossings = [&] (int blocks) {
+                    int n = 0;
+                    float last = 0.0f;
+                    for (int b = 0; b < blocks; ++b)
+                    {
+                        block.clear();
+                        proc.processBlock (block, none);
+                        for (int i = 0; i < 512; ++i)
+                        {
+                            const float x = block.getSample (0, i);
+                            n += (x > 0.0f) != (last > 0.0f) ? 1 : 0;
+                            last = x;
+                        }
+                    }
+                    return n;
+                };
+
+                const double pace = zone.chop >= 0 ? 1.3 : 1.0; // slices follow the host: 130 BPM for their 100
+
+                // The worst step from one sample to the next, at a seam that doesn't fit; both ways round.
+                // Half a wave at most from fitting, whatever the sample's pitch.
+                int64_t shift = 0;
+                const auto& audio = instrument.getAudio (zone.asset)->decoded->pcm;
+                const auto valueAt = [&] (double sec) { return audio.left()[zone.start + (int64_t) (sec * rate)]; };
+                for (int64_t k = 0; k < (int64_t) (0.02 * rate); ++k)
+                    if (std::abs (valueAt (0.3073 + (double) k / rate) - valueAt (0.2)) > std::abs (valueAt (0.3073 + (double) shift / rate) - valueAt (0.2)))
+                        shift = k;
+                setMode (chop::PadMode::Loop);
+                std::array<float, 4> steps {};
+                for (size_t i = 0; i < steps.size(); ++i)
+                {
+                    auto seam = looped;
+                    seam.loopStart = zone.start + (int64_t) (0.2 * rate);
+                    seam.loopEnd = seam.loopStart + (int64_t) (0.1073 * rate) + shift;
+                    seam.loopFade = i % 2 == 0 ? 0.0f : 0.6f;
+                    seam.reverse = i > 1;
+                    if (zone.chop >= 0)
+                    {
+                        auto pad = proc.getPad (0);
+                        pad.reverse = seam.reverse;
+                        proc.setPad (0, pad);
+                    }
+                    only ({ seam });
+                    if (i == 1)
+                    {
+                        panel.select (zone.id, false);
+                        writeShot (zone.chop >= 0 ? "-multi-fade-slice" : "-multi-fade");
+                    }
+                    proc.triggerMultiFromUI (60, 127);
+                    peakOf (2);
+                    float last = 0.0f;
+                    bool first = true;
+                    for (int b = 0; b < 320; ++b)
+                    {
+                        block.clear();
+                        proc.processBlock (block, none);
+                        for (int k = 0; k < 512; ++k)
+                        {
+                            const float x = block.getSample (0, k);
+                            if (! std::exchange (first, false))
+                                steps[i] = juce::jmax (steps[i], std::abs (x - last));
+                            last = x;
+                        }
+                    }
+                    proc.triggerMultiFromUI (60, 0);
+                    peakOf (300);
+                }
+                if (zone.chop >= 0)
+                {
+                    auto pad = proc.getPad (0);
+                    pad.reverse = false;
+                    proc.setPad (0, pad);
+                }
+
+                auto bounce = looped;
+                bounce.pingPong = true;
+                only ({ bounce });
+                panel.tick();
+                panel.tick();
+                writeShot (zone.chop >= 0 ? "-multi-pingpong-slice" : "-multi-pingpong");
+                proc.triggerMultiFromUI (60, 100);
+                peakOf (40);
+                int turnsSeen = 0;
+                double before = 0.0, way = 0.0, low = 1.0e9, high = 0.0;
+                float faint = 1.0f;
+                for (int b = 0; b < 300; ++b)
+                {
+                    faint = juce::jmin (faint, peakOf (1));
+                    double at = proc.getPlayhead() * rate;
+                    for (const auto& h : proc.getMultiHeads())
+                        if (h.zone.load() == zone.id)
+                            at = h.frame.load();
+                    if (b > 0 && (at - before) * way < 0.0)
+                        ++turnsSeen;
+                    way = b > 0 ? at - before : 0.0;
+                    before = at;
+                    low = juce::jmin (low, at);
+                    high = juce::jmax (high, at);
+                }
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (300);
+                std::printf ("loops, %s: worst step %.4f, crossfaded %.4f, backwards %.4f and %.4f | ping-pong %.3f to %.3f s, %d turns, quietest %.3f\n", name, steps[0], steps[1],
+                             steps[2], steps[3], (low - (double) zone.start) / rate, (high - (double) zone.start) / rate, turnsSeen, faint);
+                expect (steps[1] < 0.5f * steps[0] && steps[3] < 0.5f * steps[2], "loop crossfade");
+                expect (std::abs (turnsSeen - 32.0 * pace) <= 3.0 && low >= (double) looped.loopStart - 600.0 && high <= (double) looped.loopEnd + 600.0 && faint > 0.01f && voices() == 0, "ping-pong loop");
+
+                // One shot: a short press, and it still plays to the end.
+                setMode (chop::PadMode::Trigger);
+                auto shot = zone;
+                shot.oneShot = true;
+                only ({ shot });
+                proc.triggerMultiFromUI (60, 100);
+                peakOf (2);
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (20);
+                const int after = voices();
+                int lasted = 22;
+                for (; lasted < 400 && voices() > 0; ++lasted)
+                    peakOf (1);
+                const double whole = (zone.end < 0 ? 2.0 : (double) (zone.end - zone.start) / rate) / (512.0 / proc.getSampleRate()) / pace;
+                std::printf ("one shot, %s: %d after the key, %d blocks of %.0f\n", name, after, lasted, whole);
+                expect (after == 1 && std::abs (lasted - whole) < 3.0, "one shot");
+                setMode (chop::PadMode::Gate);
+
+                // The pitch wheel (notes played here are on channel 16) and glide.
+                only ({ zone });
+                setKnob ("msBend", 0.5f); // 12 semitones
+                proc.triggerMultiFromUI (60, 100);
+                peakOf (2);
+                const int straight = crossings (6);
+                send (juce::MidiMessage::pitchWheel (16, 16383));
+                peakOf (4);
+                const int up = crossings (6);
+                send (juce::MidiMessage::pitchWheel (16, 0));
+                peakOf (4);
+                const int down = crossings (6);
+                send (juce::MidiMessage::pitchWheel (16, 8192));
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (300);
+                proc.triggerMultiFromUI (84, 100);
+                peakOf (2);
+                proc.triggerMultiFromUI (84, 0);
+                peakOf (300);
+                auto& glide = *proc.apvts.getParameter ("msGlide");
+                glide.setValueNotifyingHost (glide.convertTo0to1 (100.0f));
+                proc.triggerMultiFromUI (60, 100);
+                const int sliding = crossings (4);
+                peakOf (8);
+                const int there = crossings (6);
+                glide.setValueNotifyingHost (0.0f);
+                proc.triggerMultiFromUI (60, 0);
+                peakOf (300);
+                std::printf ("pitch, %s: straight %d, wheel up %d, down %d | glide %d then %d\n", name, straight, up, down, sliding, there);
+                expect (std::abs (up - 2 * straight) <= 2 && std::abs (2 * down - straight) <= 3, "pitch wheel");
+                expect (sliding > 12 && std::abs (there - straight) <= 1, "glide");
+
+                // SELECT while a note is held: live or not.
+                auto fadedOut = zone;
+                fadedOut.select = { 0.0f, 0.9f, 0.0f, 0.8f };
+                only ({ fadedOut });
+                std::array<float, 4> held {};
+                for (size_t i = 0; i < held.size(); ++i)
+                {
+                    proc.apvts.getParameter ("msLiveSelect")->setValueNotifyingHost (i % 2 == 0 ? 0.0f : 1.0f);
+                    setKnob ("msSelect", i < 2 ? 0.0f : 1.0f);
+                    proc.triggerMultiFromUI (60, 100);
+                    peakOf (3);
+                    setKnob ("msSelect", i < 2 ? 0.7f : 0.0f); // down to a quarter; or in from nothing
+                    peakOf (8);
+                    held[i] = peakOf (4);
+                    proc.triggerMultiFromUI (60, 0);
+                    peakOf (300);
+                }
+                setKnob ("msSelect", 0.0f);
+                proc.apvts.getParameter ("msLiveSelect")->setValueNotifyingHost (0.0f);
+                std::printf ("live select, %s: to a quarter: off %.3f on %.3f | from nothing: off %.3f on %.3f\n", name, held[0], held[1], held[2], held[3]);
+                expect (std::abs (held[1] - 0.25f * held[0]) < 0.02f * held[0] && held[2] == 0.0f && std::abs (held[3] - held[0]) < 0.02f * held[0], "live select");
             }
             // Two different slices together.
+            setKnob ("msBend", 2.0f / 24.0f);
             auto second = *std::find_if (all.begin(), all.end(), [] (const auto& z) { return z.chop == 2; });
             auto first = slice;
             first.key = { 60, 60, 0, 0 };

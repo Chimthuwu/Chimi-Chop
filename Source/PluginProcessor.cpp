@@ -143,6 +143,9 @@ FlayrChopProcessor::FlayrChopProcessor()
     rawMultiPlay = apvts.getRawParameterValue ("msPlay");
     rawMultiVelocity = apvts.getRawParameterValue ("msVelocity");
     rawMultiMono = apvts.getRawParameterValue ("msMono");
+    rawMultiGlide = apvts.getRawParameterValue ("msGlide");
+    rawMultiBend = apvts.getRawParameterValue ("msBend");
+    rawMultiLive = apvts.getRawParameterValue ("msLiveSelect");
     for (size_t i = 0; i < rawMultiShape.size(); ++i)
         rawMultiShape[i] = apvts.getRawParameterValue (kMultiShapeIds[i]);
     rawMultiPitch = apvts.getRawParameterValue ("msPitch");
@@ -270,6 +273,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
     add ("msPitchRelease", "Multi Pitch Release", times, 50.0f, ms);
     add ("msVelocity", "Multi Velocity", percent, 50.0f, pct); // as the chopper's
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msMono", 2 }, "Multi Mono", false));
+    add ("msGlide", "Multi Glide", NormalisableRange<float> (0.0f, 2000.0f, 0.1f, 0.4f), 0.0f, ms);
+    add ("msBend", "Multi Bend Range", NormalisableRange<float> (0.0f, 24.0f, 1.0f), 2.0f, semitones);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msLiveSelect", 2 }, "Multi Live Select", false));
     return { p.begin(), p.end() };
 }
 
@@ -688,7 +694,8 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         const Context& context;
     } chopLink (sampler, chopContext);
     multiPlayer.begin (multisampler.snapshots(), multiControls, multi ? &chopLink : nullptr);
-    sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape);
+    sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape,
+                              multiControls.select, multiControls.live, multiControls.bendRange);
 
     auto renderTo = [&] (int from, int to) {
         while (to > from)
@@ -704,6 +711,8 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 std::fill_n (mr.data(), chunk, 0.0f);
                 multiPlayer.render (ml.data(), mr.data(), chunk);
             }
+            else
+                multiPlayer.skip (chunk);
             auto buses = busPtrs;
             for (auto& b : buses)
                 if (b.l != nullptr)
@@ -809,7 +818,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             auditionPad (scope.startIndex2 + i);
     }
 
-    // The multisampler's events, merged in by time. Without its engine selected only the pedal matters.
+    // The multisampler's events, merged in by time. Without its engine selected only the pedal and the pitch wheel matter.
     const auto& multiEvents = multi ? multiMidi : midi;
     auto nextMulti = multiEvents.begin();
     auto playMultiUntil = [&] (int until) {
@@ -819,7 +828,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const int at = juce::jlimit (0, n, meta.samplePosition);
             if (at > until)
                 return;
-            if (! multi && ! (meta.numBytes == 3 && (meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64))
+            if (! multi && ! (meta.numBytes == 3 && (((meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64) || (meta.data[0] & 0xf0) == 0xe0)))
                 continue;
             firePendingUntil (at);
             renderTo (cursor, at);
@@ -985,6 +994,9 @@ chop::ms::Controls FlayrChopProcessor::readMultiControls() const
     c.play = value (rawMultiPlay, 0.0f, 100.0f, 0.0f) / 100.0f;
     c.velocity = value (rawMultiVelocity, 0.0f, 100.0f, 50.0f) / 100.0f;
     c.mono = value (rawMultiMono, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    c.glideMs = value (rawMultiGlide, 0.0f, 2000.0f, 0.0f);
+    c.bendRange = value (rawMultiBend, 0.0f, 24.0f, 2.0f);
+    c.live = value (rawMultiLive, 0.0f, 1.0f, 0.0f) >= 0.5f;
     c.pitch = value (rawMultiPitch, -24.0f, 24.0f, 0.0f);
     c.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
     c.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);
@@ -1018,6 +1030,15 @@ void FlayrChopProcessor::playMultiEvent (const juce::MidiMessageMetadata& meta)
         return;
     const int kind = meta.data[0] & 0xf0, channel = (meta.data[0] & 0x0f) + 1, a = meta.data[1], b = meta.numBytes > 2 ? meta.data[2] : 0;
     const bool pedal = kind == 0xb0 && a == 64;
+    const auto bend = [&] (float value) {
+        multiPlayer.setBend (channel, value);
+        sampler.setBend (channel, value);
+    };
+    if (kind == 0xe0)
+    {
+        const int at = (a | b << 7) - 8192;
+        return bend ((float) at / (at < 0 ? 8192.0f : 8191.0f));
+    }
     if (pedal)
         multiPlayer.setPedal (channel, b >= 64);
     else if (kind == 0x90 || kind == 0x80)
@@ -1039,8 +1060,11 @@ void FlayrChopProcessor::playMultiEvent (const juce::MidiMessageMetadata& meta)
         for (auto& key : multiKeysDown)
             key.store (false, std::memory_order_relaxed);
     }
-    else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal is one
+    else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal and the pitch wheel are two
+    {
         multiPlayer.setPedal (channel, false);
+        bend (0.0f);
+    }
     else if (kind == 0xb0 && a == 123)
     {
         multiPlayer.allNotesOff (channel);

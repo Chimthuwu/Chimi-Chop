@@ -347,6 +347,8 @@ public:
                 continue;
             // For the multisampler a slice is played like any sample: several keys at once.
             const bool samePad = v.pad == pad && ! c.g.keysMode && (slice == nullptr || (v.note == note && v.channel == channel));
+            if (slice != nullptr && slice->trigger != 0 && v.trigger == slice->trigger)
+                continue; // layers of one note
             const bool group = p.choke != 0 && v.choke == p.choke;
             const bool sameKey = c.g.keysMode && v.note == note && v.channel == channel;
             if ((c.g.mono && slice == nullptr) || samePad || group || sameKey)
@@ -436,6 +438,18 @@ public:
                 v.loopFrom = v.startPos + a * length;
                 v.loopTo = v.startPos + b * length;
             }
+            v.pingPong = slice->pingPong;
+            if (slice->loopFade > 0.0f && ! v.pingPong)
+            {
+                const auto f = ms::loopFade (v.reverse ? v.endPos - v.loopTo : v.loopFrom - v.startPos, v.loopTo - v.loopFrom, (double) slice->loopFade);
+                v.loopFade = f.frames;
+                (v.reverse ? v.loopTo : v.loopFrom) += v.reverse ? -f.shorten : f.shorten;
+            }
+            v.trigger = slice->trigger;
+            v.live = slice->live;
+            v.select = slice->select;
+            v.selectGain = v.live ? ms::fadeWeight (v.select, select) : 1.0f;
+            v.shape.startGlide (slice->glide, slice->glideMs);
         }
         if (v.reverse)
             v.inc = -v.inc;
@@ -545,6 +559,13 @@ public:
             }
     }
 
+    // The pitch wheel of a channel, -1 to 1. Only the multisampler's slices follow it.
+    void setBend (int channel, float value)
+    {
+        if (channel >= 1 && channel <= 16)
+            bends[(size_t) channel] = std::clamp (value, -1.0f, 1.0f);
+    }
+
     // The multisampler's mono mode.
     void cutSlices()
     {
@@ -608,9 +629,13 @@ public:
     }
     // The pads' volume and pitch while the multisampler plays them: 1 and 1 change nothing. The shape is
     // only for the notes it starts.
-    void setVoiceControls (float gain, double bend, const ms::Shape& s)
+    // `selectNow` is where the multisampler's Select is, `wheelRange` the pitch wheel's in semitones.
+    void setVoiceControls (float gain, double bend, const ms::Shape& s, float selectNow = 0.0f, bool selectLive = false, float wheelRange = 0.0f)
     {
         shape = s;
+        if (selectLive || activeVoices() == 0)
+            select = selectNow;
+        bendRange = wheelRange;
         voiceGainTarget = gain;
         voiceBend = bend;
     }
@@ -692,6 +717,12 @@ private:
         std::array<detail::Svf, 2> svf {};
         double pos = 0, inc = 1, startPos = 0, endPos = 0;
         double loopFrom = 0, loopTo = 0; // within them
+        // From the multisampler: see ms::SliceNote.
+        double loopFade = 0;
+        bool pingPong = false, live = false;
+        ms::SelectRange select;
+        float selectGain = 1.0f;
+        uint64_t trigger = 0;
         float gainL = 1, gainR = 1;
         float env = 0, attackStep = 1, releaseSamples = 1, releaseStep = 0;
         uint32_t stemMask = 0xffffffffu;
@@ -815,8 +846,15 @@ private:
                 for (int at = 0; at < n && v.active; at += piece)
                 {
                     const int len = std::min (piece, n - at);
-                    const double speed = v.shape.prepare (shape, len, sr);
-                    renderVoice (v, dl + at, dr + at, len, numStems, voiceGainFrom + voiceGainStep * (float) at, voiceGainStep, voiceBend * speed);
+                    const double speed = v.shape.prepare (shape, len, sr, (double) (v.channel <= 16 ? bends[(size_t) v.channel] * bendRange : 0.0f));
+                    const float before = v.selectGain;
+                    if (v.live)
+                    {
+                        const float to = ms::fadeWeight (v.select, select);
+                        v.selectGain = std::abs (to - before) < 1.0e-5f ? to : before + (to - before) * (float) (1.0 - std::exp (-len / (0.005 * sr)));
+                    }
+                    const float from = (voiceGainFrom + voiceGainStep * (float) at) * before, to = (voiceGainFrom + voiceGainStep * (float) (at + len)) * v.selectGain;
+                    renderVoice (v, dl + at, dr + at, len, numStems, from, (to - from) / (float) len, voiceBend * speed);
                 }
                 continue;
             }
@@ -922,7 +960,17 @@ private:
             // For the multisampler a loop also goes on through the release, as its own do.
             const bool looping = v.mode == PadMode::Loop && (! v.released || v.shaped) && v.loopTo > v.loopFrom;
             const double low = looping ? v.loopFrom : v.startPos, high = looping ? v.loopTo : v.endPos;
-            if (v.inc > 0 ? v.pos >= high : v.pos < low)
+            if (looping && v.pingPong)
+            {
+                const double turn = high - 1.0 - low;
+                if (v.inc > 0 ? v.pos > high - 1.0 : v.pos < low)
+                {
+                    const double way = std::fmod (v.inc < 0 ? 2.0 * turn + low - v.pos : v.pos - low, 2.0 * turn);
+                    v.inc = way > turn ? -std::abs (v.inc) : std::abs (v.inc);
+                    v.pos = low + (way > turn ? 2.0 * turn - way : way);
+                }
+            }
+            else if (v.inc > 0 ? v.pos >= high : v.pos < low)
             {
                 if (looping)
                 {
@@ -978,27 +1026,39 @@ private:
                     edge = (float) std::max (0.0, left / edgeFade);
             }
 
-            float l = 0.0f, r = 0.0f;
-            if (single != nullptr)
-            {
-                l = detail::hermite (single->l.data() + readStart, readEnd - readStart, v.pos - readStart);
-                r = detail::hermite (single->r.data() + readStart, readEnd - readStart, v.pos - readStart);
-            }
-            else
-            {
-                for (int s = 0; s < numStems; ++s)
+            const auto read = [&] (double at, float& l, float& r) {
+                if (single != nullptr)
                 {
-                    const float w = v.w[(size_t) s];
-                    if (w <= 0.0f)
-                        continue;
-                    const auto& st = *v.rendered->stems[(size_t) s];
-                    const int stemEnd = v.reverse ? std::min (readEnd, st.size()) : st.size();
-                    if (stemEnd <= readStart)
-                        continue;
-                    l += w * detail::hermite (st.l.data() + readStart, stemEnd - readStart, v.pos - readStart);
-                    r += w * detail::hermite (st.r.data() + readStart, stemEnd - readStart, v.pos - readStart);
+                    l = detail::hermite (single->l.data() + readStart, readEnd - readStart, at - readStart);
+                    r = detail::hermite (single->r.data() + readStart, readEnd - readStart, at - readStart);
                 }
-            }
+                else
+                {
+                    for (int s = 0; s < numStems; ++s)
+                    {
+                        const float w = v.w[(size_t) s];
+                        if (w <= 0.0f)
+                            continue;
+                        const auto& st = *v.rendered->stems[(size_t) s];
+                        const int stemEnd = v.reverse ? std::min (readEnd, st.size()) : st.size();
+                        if (stemEnd <= readStart)
+                            continue;
+                        l += w * detail::hermite (st.l.data() + readStart, stemEnd - readStart, at - readStart);
+                        r += w * detail::hermite (st.r.data() + readStart, stemEnd - readStart, at - readStart);
+                    }
+                }
+            };
+            float l = 0.0f, r = 0.0f;
+            read (v.pos, l, r);
+            if (looping && v.loopFade > 0.0)
+                if (const double into = v.reverse ? low + v.loopFade - v.pos : v.pos - (high - v.loopFade); into > 0.0)
+                {
+                    float l2 = 0.0f, r2 = 0.0f;
+                    read (v.pos + (v.reverse ? high - low : low - high), l2, r2);
+                    const auto share = (float) std::min (1.0, into / v.loopFade);
+                    l += share * (l2 - l);
+                    r += share * (r2 - r);
+                }
 
             if (fOn)
             {
@@ -1067,6 +1127,8 @@ private:
     std::bitset<kNumPads> external; // pads with input waiting in padL/padR
     float voiceGain = 1.0f, voiceGainTarget = 1.0f, voiceGainStep = 0.0f;
     double voiceBend = 1.0;
+    float select = 0.0f, bendRange = 0.0f;
+    std::array<float, 17> bends {}; // by channel
     ms::Shape shape;
     std::array<int, kNumPads> quietSamples {};
     uint64_t clock = 0;

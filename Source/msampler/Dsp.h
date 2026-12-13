@@ -148,7 +148,9 @@ struct Playhead
     const PreparedAsset* audio = nullptr;
     double pos = 0.0;
     int start = 0, end = 0, loopStart = 0, loopEnd = 0;
-    bool reverse = false, looped = false;
+    bool reverse = false, looped = false; // reverse: now, for a loop that goes back and forth
+    bool pingPong = false;
+    double fade = 0.0; // frames: see loopFade()
 
     bool loops() const { return loopEnd > loopStart; }
     bool finished() const { return ! loops() && (reverse ? pos < start : pos >= end); }
@@ -157,8 +159,19 @@ struct Playhead
     void advance (double frames)
     {
         pos += reverse ? -frames : frames;
-        if (! loops() || (reverse ? pos >= loopStart : pos < loopEnd))
+        if (! loops() || (reverse ? pos >= loopStart : pos < loopEnd - (pingPong ? 1 : 0)))
             return;
+        if (pingPong)
+        {
+            const double turn = loopEnd - 1 - loopStart; // it turns on the last frame, so that none is heard twice
+            if (reverse ? pos >= loopStart : pos <= loopEnd - 1)
+                return;
+            const double way = std::fmod (reverse ? 2.0 * turn + loopStart - pos : pos - loopStart, 2.0 * turn);
+            reverse = way > turn;
+            pos = loopStart + (reverse ? 2.0 * turn - way : way);
+            looped = true;
+            return;
+        }
         const double length = loopEnd - loopStart;
         double in = std::fmod (pos - loopStart, length);
         if (in < 0.0)
@@ -193,9 +206,27 @@ struct Reader
 
     void read (const Playhead& h, float& outL, float& outR) const
     {
-        const double at = h.pos * scale;
-        const int whole = (int) at, first = whole - (kernel->taps / 2 - 1), last = first + kernel->taps - 1;
-        const bool wrapLow = h.loops() && (h.reverse || h.looped), wrapHigh = h.loops() && (! h.reverse || h.looped);
+        if (! (h.fade > 0.0))
+            return readAt (h, h.pos, h.loops(), outL, outR);
+        // With a crossfade the seam needs no care: what is on either side of it is the same audio.
+        readAt (h, h.pos, false, outL, outR);
+        const double into = h.reverse ? h.loopStart + h.fade - h.pos : h.pos - (h.loopEnd - h.fade);
+        if (! (into > 0.0))
+            return;
+        const double length = h.loopEnd - h.loopStart;
+        const auto share = (float) std::min (1.0, into / h.fade);
+        float l2, r2;
+        readAt (h, h.pos + (h.reverse ? length : -length), false, l2, r2);
+        outL += share * (l2 - outL);
+        outR += share * (r2 - outR);
+    }
+
+private:
+    void readAt (const Playhead& h, double pos, bool seam, float& outL, float& outR) const
+    {
+        const double at = pos * scale;
+        const int whole = (int) std::floor (at), first = whole - (kernel->taps / 2 - 1), last = first + kernel->taps - 1;
+        const bool wrapLow = seam && (h.reverse || h.looped), wrapHigh = seam && (! h.reverse || h.looped);
         if (first >= 0 && last < frames && (! wrapLow || first >= h.loopStart * scale) && (! wrapHigh || last < h.loopEnd * scale))
             return readKernel (*kernel, l + first, r + first, at - whole, outL, outR);
 
@@ -207,9 +238,10 @@ struct Reader
             double f = (double) (first + i) / scale;
             if ((wrapLow && f < h.loopStart) || (wrapHigh && f >= h.loopEnd))
             {
-                const double length = h.loopEnd - h.loopStart;
+                const double turn = h.loopEnd - 1 - h.loopStart, length = h.pingPong ? 2.0 * turn : h.loopEnd - h.loopStart;
                 f = std::fmod (f - h.loopStart, length);
-                f = (f < 0.0 ? f + length : f) + h.loopStart;
+                f = f < 0.0 ? f + length : f;
+                f = (h.pingPong && f > turn ? length - f : f) + h.loopStart; // there it is a mirror
                 // In a lower-rate copy a loop's length is rarely whole.
                 const double w = f * scale;
                 const int n = (int) w;
@@ -229,7 +261,6 @@ struct Reader
         readKernel (*kernel, bufL.data(), bufR.data(), at - whole, outL, outR);
     }
 
-private:
     float sample (const float* x, int i) const { return i >= 0 && i < frames ? x[i] : 0.0f; }
     float between (const float* x, int i, float t) const // 4-point Hermite
     {
