@@ -20,7 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS (AU + VST3), os: macos-15 }
           - { name: Windows (VST3), os: windows-2022 }
           - { name: Linux (VST3 + LV2), os: ubuntu-22.04 }
     steps:
@@ -51,11 +50,49 @@ jobs:
         with:
           name: FlayrChop-${{ runner.os }}
           path: |
-            build/FlayrChop_artefacts/Release/AU
             build/FlayrChop_artefacts/Release/VST3
             build/FlayrChop_artefacts/Release/LV2
           if-no-files-found: error
           retention-days: 14
+
+  sanitizers:
+    # The multisampler's audio engine and loader under the thread and the address/UB sanitizers: its
+    # audio thread, message thread and worker share memory without locks.
+    name: Sanitizers (${{ matrix.sanitizer }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [thread, "address,undefined"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev \
+            libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev
+
+      # ThreadSanitizer can't map its memory with the runner's address randomisation.
+      - name: Kernel settings
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFLAYR_CHOP_COPY_AFTER_BUILD=OFF
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          "-DCMAKE_C_FLAGS=-fsanitize=${{ matrix.sanitizer }} -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          "-DCMAKE_CXX_FLAGS=-fsanitize=${{ matrix.sanitizer }} -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+
+      - name: Build
+        run: cmake --build build-san --parallel 4 --target msampler_engine_test
+
+      - name: Run
+        run: $(find build-san -name msampler_engine_test -type f -perm -u+x | head -1) 8000
 
   fuzz:
     # Builds the fuzz targets with clang's libFuzzer + ASan + UBSan and runs each one briefly over its

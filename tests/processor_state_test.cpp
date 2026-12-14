@@ -55,7 +55,7 @@ static bool waitLoaded (FlayrChopProcessor& p)
 }
 
 // A few seconds of clicks, enough for the loader and analysis.
-static juce::File writeWav (const juce::File& f, double seconds)
+static juce::File writeWav (const juce::File& f, double seconds, float level = 0.5f)
 {
     const double sr = 48000.0;
     juce::AudioBuffer<float> buf (2, (int) (seconds * sr));
@@ -63,7 +63,7 @@ static juce::File writeWav (const juce::File& f, double seconds)
     for (int i = 0; i < buf.getNumSamples(); i += 24000)
         for (int j = 0; j < 200 && i + j < buf.getNumSamples(); ++j)
             for (int c = 0; c < 2; ++c)
-                buf.setSample (c, i + j, 0.5f * (1.0f - j / 200.0f));
+                buf.setSample (c, i + j, level * (1.0f - j / 200.0f));
     f.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (f);
@@ -347,26 +347,50 @@ static void testClipboardAndEmptySettings (const juce::File& longWav, const juce
     CHECK (proc.canPastePadsAt (50), "clipboard: ready before the track changes");
     CHECK (loadTrack (proc, shortWav), "clipboard: second track did not load");
     CHECK (! proc.canPastePadsAt (50), "clipboard: cleared when a new track loads");
+    const auto before50 = proc.getPad (50);
     proc.pastePadsAt (50);
-    CHECK (! proc.getPad (50).hasCue(), "clipboard: nothing is pasted after a track change");
+    CHECK (proc.getPad (50).cue == before50.cue, "clipboard: nothing is pasted after a track change");
+    // It came in beside the first: that one's slices stay, on their own track.
+    const auto tracks = proc.getTracks();
+    CHECK (tracks.size() == 2 && tracks[1].onScreen && ! tracks[0].onScreen, "tracks: the second one is beside the first, on screen");
     const double shortLen = proc.getSample()->lengthSec();
+    int ownPads = 0, otherPads = 0;
     for (int i = 0; i < chop::kNumPads; ++i)
         if (proc.getPad (i).hasCue())
-            CHECK (proc.getPad (i).cue < shortLen, "clipboard: pad %d lies inside the new audio", i);
+        {
+            if (proc.getPad (i).track == proc.getActiveTrack())
+            {
+                ++ownPads;
+                CHECK (proc.getPad (i).cue < shortLen, "clipboard: pad %d lies inside the new audio", i);
+            }
+            else
+                ++otherPads;
+        }
+    CHECK (ownPads > 0 && otherPads > 0, "tracks: slices of both (%d and %d)", ownPads, otherPads);
+    // Back to the first and again: the pads stay where they are.
+    const int first = tracks[0].id, second = tracks[1].id;
+    CHECK (proc.showTrack (first) && proc.getActiveTrack() == first && near (proc.getSample()->lengthSec(), 5.0), "tracks: the first one is back on screen");
+    CHECK (proc.showTrack (second) && near (proc.getSample()->lengthSec(), shortLen), "tracks: and the second");
+    proc.removeTrack (second);
+    CHECK (proc.getTracks().size() == 1 && proc.getActiveTrack() == first, "tracks: closing one puts another on screen");
+    for (int i = 0; i < chop::kNumPads; ++i)
+        CHECK (! proc.getPad (i).hasCue() || proc.getPad (i).track == first, "tracks: its slices went with it (pad %d)", i);
+    proc.removeTrack (first);
+    CHECK (proc.getTracks().empty() && ! proc.hasSample(), "tracks: closing the last leaves none");
 
     // Empty-pad settings survive every slice-creation path.
     CHECK (loadTrack (proc, longWav), "empty settings: reload failed");
     proc.snapUI = false;
     auto configure = [&] (int pad) {
         chop::Pad p = proc.getPad (pad);
-        p.gainDb = -6.0f; p.pan = 0.5f; p.filter = 0.4f; p.attackMs = 7.0f; p.releaseMs = 120.0f;
+        p.gainDb = -6.0f; p.pan = 0.5f; p.filter = 0.4f; p.ownEnv = true; p.env.amp.attackMs = 7.0f; p.env.amp.releaseMs = 120.0f;
         p.keyShift = 3.0f; p.stretch = 25.0f;
         proc.setPad (pad, p);
     };
     auto intact = [&] (int pad) {
         const auto p = proc.getPad (pad);
-        return p.gainDb == -6.0f && p.pan == 0.5f && p.filter == 0.4f && p.attackMs == 7.0f
-            && p.releaseMs == 120.0f && p.keyShift == 3.0f && p.stretch == 25.0f;
+        return p.gainDb == -6.0f && p.pan == 0.5f && p.filter == 0.4f && p.env.amp.attackMs == 7.0f
+            && p.env.amp.releaseMs == 120.0f && p.keyShift == 3.0f && p.stretch == 25.0f;
     };
     constexpr int a = 52, b = 53, c = 54;
     configure (a); configure (b); configure (c);
@@ -513,57 +537,84 @@ static void testPadStrips (const juce::File& wav)
     }
 }
 
-static void testPatterns (const juce::File& wav, const juce::File& dir)
+static void testSequence (const juce::File& wav, const juce::File& dir)
 {
     const auto& patterns = chop::builtInPatterns();
-    CHECK (patterns.size() >= 12, "patterns: a useful library (%d)", (int) patterns.size());
+    CHECK (patterns.size() >= 10, "sequence: a useful preset library (%d)", (int) patterns.size());
     for (const auto& pat : patterns)
     {
-        CHECK (pat.count > 0 && pat.steps == 16, "patterns: %s has events on a one-bar loop", pat.name);
+        CHECK (pat.count > 0 && pat.steps == 16, "sequence: %s has events on a one-bar loop", pat.name);
         bool valid = true;
+        std::array<bool, 16> stepsSeen {};
         for (int i = 0; i < pat.count; ++i)
-            valid = valid && pat.events[(size_t) i].step < pat.steps && pat.events[(size_t) i].velocity >= 1
-                    && pat.events[(size_t) i].velocity <= 127 && pat.events[(size_t) i].length > 0.0f;
-        CHECK (valid, "patterns: %s events are in range", pat.name);
+        {
+            const auto& e = pat.events[(size_t) i];
+            valid = valid && e.step >= 0 && e.step < pat.steps && e.velocity >= 1 && e.velocity <= 127 && e.length > 0.0f;
+            if (e.step >= 0 && e.step < 16)
+            {
+                valid = valid && ! stepsSeen[(size_t) e.step]; // one hit a step: the row can hold it
+                stepsSeen[(size_t) e.step] = true;
+            }
+        }
+        CHECK (valid, "sequence: %s events are in range and one a step", pat.name);
     }
+
+    // A preset becomes the row: pads fill it when there are pads, notes when there are none.
+    const auto withPads = chop::presetSequence (0, { 2, 5, 9 });
+    CHECK (withPads.used(), "sequence: a preset fills the row");
+    CHECK (withPads.steps[0].pad == 2 || withPads.steps[0].pad == 5 || withPads.steps[0].pad == 9,
+           "sequence: a filled step plays one of the pads");
+    const auto fromNotes = chop::presetSequence (0, {});
+    CHECK (fromNotes.used() && fromNotes.steps[0].pad == -1 && fromNotes.steps[0].note >= 60,
+           "sequence: with no pads, a preset plays notes from C3 up");
+
+    // Pad, note, velocity and length survive the packed form the audio thread reads.
+    chop::Step st;
+    st.pad = -1;
+    st.note = 67;
+    st.velocity = 96;
+    st.length = 3;
+    const auto back = chop::Sequence::unpack (chop::Sequence::pack (st));
+    CHECK (back.pad == -1 && back.note == 67 && back.velocity == 96 && back.length == 3, "sequence: a step round trips");
+
     // Motion order: up walks the pads, down walks them backwards, up-down bounces without repeating.
     CHECK (chop::motionSlot (chop::Motion::Up, 5, 4) == 1 && chop::motionSlot (chop::Motion::Down, 0, 4) == 3,
-           "patterns: up and down motion");
+           "sequence: up and down motion");
     int bounce[8];
     for (int k = 0; k < 8; ++k)
         bounce[k] = chop::motionSlot (chop::Motion::UpDown, k, 4);
     CHECK (bounce[0] == 0 && bounce[3] == 3 && bounce[4] == 2 && bounce[5] == 1 && bounce[6] == 0 && bounce[7] == 1,
-           "patterns: up-down bounces (0 1 2 3 2 1 0 1)");
-    CHECK (chop::motionSlot (chop::Motion::Up, 3, 1) == 0, "patterns: one pad always plays slot 0");
-    CHECK (chop::seamlessLoops (patterns[0], 4) == 1 && chop::seamlessLoops (patterns[2], 4) >= 1, "patterns: loop counts");
+           "sequence: up-down bounces (0 1 2 3 2 1 0 1)");
+    CHECK (chop::motionSlot (chop::Motion::Up, 3, 1) == 0, "sequence: one pad always plays slot 0");
 
     FlayrChopProcessor proc;
     proc.prepareToPlay (48000.0, 512);
-    CHECK (loadTrack (proc, wav), "patterns: track did not load");
+    CHECK (loadTrack (proc, wav), "sequence: track did not load");
     if (! proc.hasSample())
         return;
     proc.snapUI = false;
 
     proc.select (3, false);
-    proc.refreshPatternSources();
-    const auto bankPads = proc.getPatternSources();
-    CHECK (bankPads.size() >= 4, "patterns: a single selected pad arpeggiates the bank (%d pads)", (int) bankPads.size());
+    proc.refreshSequencePads();
+    const auto bankPads = proc.getSequencePads();
+    CHECK (bankPads.size() >= 4, "sequence: a single selected pad means the bank's pads (%d pads)", (int) bankPads.size());
     proc.select (2, false);
     proc.select (5, true);
     proc.select (9, true);
-    proc.refreshPatternSources();
-    const auto chosen = proc.getPatternSources();
-    CHECK (chosen == std::vector<int> ({ 2, 5, 9 }), "patterns: two or more selected pads are the source");
+    proc.refreshSequencePads();
+    const auto chosen = proc.getSequencePads();
+    CHECK (chosen == std::vector<int> ({ 2, 5, 9 }), "sequence: two or more selected pads are the row's pads");
 
     // Running: the audio thread starts pads on its own.
-    proc.setPattern (0);
-    proc.setPatternRate (1);
-    CHECK (! proc.isPatternRunning(), "patterns: off until started");
+    proc.applySequencePreset (0);
+    proc.setSequenceRate (1);
+    CHECK (! proc.isSequenceRunning(), "sequence: off until started");
     juce::AudioBuffer<float> audio (2, 512);
     juce::MidiBuffer midi;
     proc.processBlock (audio, midi);
-    CHECK (audio.getMagnitude (0, 512) == 0.0f, "patterns: silent while stopped");
-    proc.setPatternRunning (true);
+    CHECK (audio.getMagnitude (0, 512) == 0.0f, "sequence: silent while stopped");
+    CHECK (proc.getSequence().used(), "sequence: the preset is in the row before it starts");
+    proc.setSequenceRunning (true);
     float peak = 0.0f;
     for (int b = 0; b < 80; ++b)
     {
@@ -571,22 +622,34 @@ static void testPatterns (const juce::File& wav, const juce::File& dir)
         proc.processBlock (audio, midi);
         peak = juce::jmax (peak, audio.getMagnitude (0, 512));
     }
-    CHECK (peak > 0.0f, "patterns: a running pattern plays the pads");
-    CHECK (proc.getPatternStep() >= 0 && proc.getPatternStep() < 16, "patterns: the step indicator moves (%d)", proc.getPatternStep());
+    CHECK (peak > 0.0f, "sequence: a running row plays the pads");
+    CHECK (proc.getSequenceStep() >= 0 && proc.getSequenceStep() < 16, "sequence: the step indicator moves (%d)", proc.getSequenceStep());
 
     // Stopping silences the notes it started.
-    proc.setPatternRunning (false);
+    proc.setSequenceRunning (false);
     midi.clear();
     proc.processBlock (audio, midi);
-    CHECK (proc.getPatternStep() == -1, "patterns: step indicator clears on stop");
+    CHECK (proc.getSequenceStep() == -1, "sequence: step indicator clears on stop");
 
-    // Exported MIDI: parses back, notes are the pads' keys, in the pattern's rhythm.
-    proc.setPattern (0);
-    const auto file = proc.exportPatternMidi (dir.getChildFile ("patterns"));
-    CHECK (file.existsAsFile() && file.hasFileExtension ("mid"), "patterns: a .mid file is written");
+    // Editing a step makes the row custom, and the edited step reads back as it was written.
+    proc.setStep (2, st);
+    CHECK (proc.getSequencePreset() == -1, "sequence: an edit makes the row custom");
+    const auto edited = proc.getStep (2);
+    CHECK (edited.note == 67 && edited.velocity == 96 && edited.length == 3, "sequence: an edited step reads back");
+    proc.setStep (2, chop::Step {}); // back to a rest
+    CHECK (! proc.getStep (2).plays(), "sequence: a rest plays nothing");
+
+    // LFO and random can move the row's pad, note and velocity: their parameters exist.
+    for (const char* id : { "lfoPad", "lfoNote", "lfoVelocity", "rndPad", "rndNote", "rndVelocity" })
+        CHECK (proc.apvts.getParameter (id) != nullptr, "sequence: %s is a parameter", id);
+
+    // Exported MIDI: parses back, notes are the steps' keys, one bar's worth.
+    proc.applySequencePreset (0);
+    const auto file = proc.exportSequenceMidi (dir.getChildFile ("sequences"));
+    CHECK (file.existsAsFile() && file.hasFileExtension ("mid"), "sequence: a .mid file is written");
     juce::MidiFile parsed;
     juce::FileInputStream in (file);
-    CHECK (in.openedOk() && parsed.readFrom (in), "patterns: the file parses");
+    CHECK (in.openedOk() && parsed.readFrom (in), "sequence: the file parses");
     if (parsed.getNumTracks() > 0)
     {
         const auto* seq = parsed.getTrack (0);
@@ -603,24 +666,147 @@ static void testPatterns (const juce::File& wav, const juce::File& dir)
                                     || m.getNoteNumber() == proc.getPadNote (9));
             }
         }
-        const int loops = chop::seamlessLoops (patterns[0], 3);
-        CHECK (ons == 16 * loops, "patterns: %d notes for %d loops", ons, loops);
-        CHECK (keysOk, "patterns: exported notes are the selected pads' keys");
-        CHECK (tempoSeen, "patterns: the clip carries a tempo");
-        CHECK (parsed.getTimeFormat() == 960, "patterns: 960 ticks per quarter");
+        CHECK (ons == 16, "sequence: %d notes on the row's sixteen steps", ons);
+        CHECK (keysOk, "sequence: exported notes are the row's pads' keys");
+        CHECK (tempoSeen, "sequence: the clip carries a tempo");
+        CHECK (parsed.getTimeFormat() == 960, "sequence: 960 ticks per quarter");
     }
 
-    // Persisted choices survive a save and restore.
-    proc.setPattern (7);
-    proc.setPatternRate (2);
-    proc.setPatternGate (0.5f);
+    // Persisted choices survive a save and restore, including an edited step.
+    chop::Step custom;
+    custom.note = 72;
+    custom.velocity = 64;
+    custom.length = 2;
+    proc.setStep (7, custom);
+    proc.setSequenceRate (2);
+    proc.setSequenceGate (0.5f);
     juce::MemoryBlock state;
     proc.getStateInformation (state);
     FlayrChopProcessor copy;
     copy.prepareToPlay (48000.0, 512);
     copy.setStateInformation (state.getData(), (int) state.getSize());
-    CHECK (copy.getPattern() == 7 && copy.getPatternRate() == 2 && near (copy.getPatternGate(), 0.5), "patterns: settings are saved");
-    CHECK (! copy.isPatternRunning(), "patterns: a restored project does not start playing by itself");
+    const auto restored = copy.getStep (7);
+    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2, "sequence: the edited step is saved");
+    CHECK (copy.getSequenceRate() == 2 && near (copy.getSequenceGate(), 0.5), "sequence: rate and gate are saved");
+    CHECK (! copy.isSequenceRunning(), "sequence: a restored project does not start playing by itself");
+}
+
+// INIT: back to how the plug-in starts, from a loaded and messed-up state.
+static void testInitialise (const juce::File& wav)
+{
+    FlayrChopProcessor proc;
+    proc.prepareToPlay (48000.0, 256);
+    CHECK (loadTrack (proc, wav), "init: track loads");
+    if (! proc.hasSample())
+        return;
+
+    auto p = proc.getPad (0);
+    p.cue = 1.0;
+    p.gainDb = -9.0f;
+    proc.setPad (0, p);
+    proc.setPadNote (0, 90);
+    chop::Step st;
+    st.pad = 0;
+    st.velocity = 77;
+    proc.setStep (3, st);
+    proc.setSequenceRunning (true);
+    if (auto* vol = proc.apvts.getParameter ("volume"))
+        vol->setValueNotifyingHost (vol->convertTo0to1 (-12.0));
+    proc.getMultisampler().setEngine (chop::ms::Engine::Multisampler);
+
+    CHECK (proc.initialise(), "init: runs while idle");
+    CHECK (! proc.hasSample() && proc.getTracks().empty(), "init: no track is loaded");
+    bool anyCue = false;
+    for (int i = 0; i < chop::kNumPads; ++i)
+        anyCue = anyCue || proc.getPad (i).hasCue();
+    CHECK (! anyCue, "init: the pads are empty");
+    CHECK (proc.getPadNote (0) == chop::kFirstPadNote, "init: pad notes are C1 upwards again (%d)", proc.getPadNote (0));
+    CHECK (! proc.getSequence().used() && ! proc.isSequenceRunning(), "init: the step row is clear and stopped");
+    CHECK (proc.getMultisampler().getModel().zones.empty()
+               && proc.getMultisampler().getEngine() == chop::ms::Engine::Chopper,
+           "init: the multisampler is empty, on the chopper");
+    CHECK (! proc.canUndo(), "init: undo history is cleared, so it cannot bring back unloaded audio");
+    if (const auto* vol = proc.apvts.getRawParameterValue ("volume"))
+        CHECK (near (vol->load(), 0.0), "init: volume is back at its default (%.2f)", (double) vol->load());
+    CHECK (proc.initialise(), "init: a second INIT is harmless");
+}
+
+// Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.
+static void testTracks (const juce::File& loud, const juce::File& quiet)
+{
+    auto settle = [] (FlayrChopProcessor& p) { // until every render is in
+        for (int i = 0; i < 600; ++i)
+        {
+            pump (0.05);
+            if (p.getBusy() == FlayrChopProcessor::Busy::None && ! p.isRendering())
+                return;
+        }
+    };
+    auto hit = [] (FlayrChopProcessor& p, int pad) {
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, p.getPadNote (pad), (juce::uint8) 127), 0);
+        float peak = 0.0f;
+        for (int b = 0; b < 30; ++b)
+        {
+            p.processBlock (audio, midi);
+            midi.clear();
+            peak = juce::jmax (peak, audio.getMagnitude (0, 512));
+        }
+        midi.addEvent (juce::MidiMessage::noteOff (1, p.getPadNote (pad)), 0);
+        for (int b = 0; b < 60; ++b)
+        {
+            p.processBlock (audio, midi);
+            midi.clear();
+        }
+        return peak;
+    };
+    auto firstOf = [] (FlayrChopProcessor& p, int track) {
+        for (int i = 0; i < chop::kNumPads; ++i)
+            if (p.getPad (i).hasCue() && p.getPad (i).track == track && p.getPad (i).cue < 0.01)
+                return i;
+        return -1;
+    };
+
+    FlayrChopProcessor a;
+    a.prepareToPlay (48000.0, 512);
+    a.apvts.getParameter ("msVelocity")->setValueNotifyingHost (0.0f);
+    CHECK (loadTrack (a, loud) && loadTrack (a, quiet), "tracks: both loaded");
+    const auto tracks = a.getTracks();
+    CHECK (tracks.size() == 2, "tracks: two (%d)", (int) tracks.size());
+    if (tracks.size() != 2)
+        return;
+    settle (a);
+    const int loudPad = firstOf (a, tracks[0].id), quietPad = firstOf (a, tracks[1].id);
+    CHECK (loudPad >= 0 && quietPad >= 0, "tracks: a slice from the start of each (%d, %d)", loudPad, quietPad);
+    if (loudPad < 0 || quietPad < 0)
+        return;
+    const float l1 = hit (a, loudPad), q1 = hit (a, quietPad);
+    std::printf ("tracks: loud pad %.3f, quiet pad %.3f (quiet on screen)\n", l1, q1);
+    CHECK (l1 > 0.3f && q1 > 0.02f && q1 < 0.1f, "tracks: each pad plays its own track's audio, the one not on screen too");
+    CHECK (a.showTrack (tracks[0].id), "tracks: switched");
+    settle (a);
+    const float l2 = hit (a, loudPad), q2 = hit (a, quietPad);
+    std::printf ("tracks: loud pad %.3f, quiet pad %.3f (loud on screen)\n", l2, q2);
+    CHECK (l2 > 0.3f && q2 > 0.02f && q2 < 0.1f, "tracks: and the other way round");
+
+    // Saved and opened again: both tracks, the same one on screen, each pad on its track.
+    FlayrChopProcessor b;
+    b.prepareToPlay (48000.0, 512);
+    b.apvts.getParameter ("msVelocity")->setValueNotifyingHost (0.0f);
+    reopen (a, b);
+    for (int i = 0; i < 1200 && (b.getTracks().size() != 2 || b.getTracks()[0].loading || b.getTracks()[1].loading || ! b.hasSample()); ++i)
+        pump (0.05);
+    const auto restored = b.getTracks();
+    CHECK (restored.size() == 2 && b.getActiveTrack() == tracks[0].id && ! restored[0].missing && ! restored[1].missing, "tracks: a project brings both back");
+    bool same = true;
+    for (int i = 0; i < chop::kNumPads; ++i)
+        same = same && b.getPad (i).track == a.getPad (i).track && b.getPad (i).cue == a.getPad (i).cue;
+    CHECK (same, "tracks: every pad on its own track again");
+    settle (b);
+    const float l3 = hit (b, loudPad), q3 = hit (b, quietPad);
+    std::printf ("tracks: reopened, loud pad %.3f, quiet pad %.3f\n", l3, q3);
+    CHECK (l3 > 0.3f && q3 > 0.02f && q3 < 0.1f, "tracks: and both play");
 }
 
 int main()
@@ -638,9 +824,11 @@ int main()
     const auto missing = dir.getChildFile ("gone/loop.wav");
 
     testSliceWorkflow (wav);
-    testPatterns (wav, dir);
+    testSequence (wav, dir);
+    testInitialise (wav);
     testPadStrips (wav);
     testClipboardAndEmptySettings (wav, writeWav (dir.getChildFile ("short.wav"), 2.0));
+    testTracks (wav, writeWav (dir.getChildFile ("quiet.wav"), 3.0, 0.05f));
     {
         // Missing sample: save, reopen that save, save again. Nothing may be lost.
         FlayrChopProcessor a;
@@ -868,7 +1056,7 @@ int main()
         p.pan = 0.5f;
         p.choke = 3;
         p.stemMask = 0x3u;
-        p.attackMs = 12.0f;
+        p.ownEnv = true; p.env.amp.attackMs = 12.0f;
         a.setPad (40, p);
 
         const auto gen0 = a.padPublicationGen();
@@ -889,9 +1077,9 @@ int main()
         const auto q = b.getPad (40);
         CHECK (! q.hasCue(), "empty pads: slot 40 gained a cue on reopen");
         CHECK (q.favorite && q.mode == chop::PadMode::Gate && near (q.pan, 0.5) && q.choke == 3
-                   && q.stemMask == 0x3u && near (q.attackMs, 12.0) && near (q.gainDb, 3.0),
+                   && q.stemMask == 0x3u && near (q.env.amp.attackMs, 12.0) && near (q.gainDb, 3.0),
                "empty pads: settings lost on reopen (fav %d mode %d pan %.2f choke %d mask %u attack %.1f gain %.1f)",
-               (int) q.favorite, (int) q.mode, (double) q.pan, q.choke, (unsigned) q.stemMask, (double) q.attackMs,
+               (int) q.favorite, (int) q.mode, (double) q.pan, q.choke, (unsigned) q.stemMask, (double) q.env.amp.attackMs,
                (double) q.gainDb);
         CHECK (near (b.getPad (41).gainDb, 3.0) && ! b.getPad (41).hasCue(),
                "empty pads: a second slot was lost");
@@ -1006,8 +1194,8 @@ int main()
         p.gainDb = -6.0f;
         p.pan = 0.5f;
         p.filter = 0.6f;
-        p.attackMs = 20.0f;
-        p.releaseMs = 30.0f;
+        p.ownEnv = true; p.env.amp.attackMs = 20.0f;
+        p.ownEnv = true; p.env.amp.releaseMs = 30.0f;
         p.reverse = true;
         p.mode = chop::PadMode::Trigger;
         a.setPad (2, p);

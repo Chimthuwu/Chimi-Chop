@@ -1,82 +1,39 @@
 #!/usr/bin/env python3
-"""Build tests/eval/labels.tsv for the ChimChops tempo/key evaluation.
+"""Build a labels.tsv for the tempo/key evaluation (tests/eval/run_eval.sh).
 
-Truth comes from three kinds of source, never from listening or from another detector:
+Truth comes from stated sources only, never from listening or from another detector:
   filename   the file name states the tempo and/or key (sample packs, bounces)
-  loopmeta   Apple Loops shipped with macOS: tempo = beat count / length and key + mode from the
-             loop's own metadata chunk (written by the loop author). Read from the CAF file.
-  user       stated by the project owner for files in their private list
-  song       well-known recordings with a commonly agreed tempo and key (listed below with the reason)
-  mix        sums of Apple Loops from the same pack with the same tempo and the same key and mode
-             (drums + bass/keys/guitar), looped to a common length by the eval runner
+  user       a CSV row you wrote (path,bpm,key,kind,group) for files whose truth you know
 
-The dev/held split is a hash of a group key, so near-duplicates (the same loop series, the same shaker
-pattern at another tempo, the same song twice) always land on the same side. Run once; the split is fixed
-by the hash, not by a random seed.
+The dev/held split is a hash of a group key, so near-duplicates (the same loop series at
+another tempo, the same song twice) always land on the same side. Run once; the split is
+fixed by the hash, not by a random seed.
 
-Usage: python3 -I tests/eval/make_labels.py > tests/eval/labels.tsv          (public: Apple Loops only)
-       with tests/eval/music_local.py present, write to labels.local.tsv instead (git-ignored)
+Usage:
+  python3 tests/eval/make_labels.py [--root NAME] CORPUS_DIR... > labels.tsv
+      Scan directories recursively; rows are for files whose names state a tempo (and,
+      when present, a key such as "120bpm Fmin", "C#m 98 BPM loop.wav"). --root names the
+      root token written into the labels (default: music, i.e. $EVAL_MUSIC_ROOT).
+  python3 tests/eval/make_labels.py --csv stated.csv [--root NAME] > labels.tsv
+      stated.csv columns: path,bpm,key,kind[,group]  (- for none, as in labels.tsv).
+      Paths are relative to the root directory the runner will resolve them under.
+
+Audio is not stored in the repo and no corpus ships with it: point the runner at a folder
+of your own files (EVAL_MUSIC_ROOT / EVAL_LOOPS_ROOT) whose tempo/key you know by
+construction or by statement. The old harness's Apple Loops corpus (loopmeta truth from
+CAF metadata) was macOS-only and went with the platform cleanup; see README.md here.
 """
+import csv
 import hashlib
 import os
 import re
-import struct
 import sys
 
-APPLE_ROOT = "/Library/Audio/Apple Loops"
-MUSIC_ROOT = os.path.expanduser("~/Music")
-
-# Optional private list of files under ~/Music (tests/eval/music_local.py, git-ignored):
-# MUSIC = [(path under ~/Music, bpm or None, key or None, kind, source, group), ...]
-# It may also set SHAKE, a folder of loops named "<name> <N>bpm.wav".
-try:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from music_local import MUSIC
-except ImportError:
-    MUSIC = []
-try:
-    from music_local import SHAKE
-except ImportError:
-    SHAKE = None
-
-
-def caf_meta(path):
-    out = {}
-    with open(path, "rb") as f:
-        d = f.read()
-    p = 8
-    while p + 12 <= len(d):
-        typ = d[p:p + 4]
-        size = struct.unpack(">q", d[p + 4:p + 12])[0]
-        body = d[p + 12:p + 12 + size] if size >= 0 else d[p + 12:]
-        if typ in (b"info", b"uuid"):
-            b = body if typ == b"info" else body[16:]
-            if len(b) >= 4:
-                n = struct.unpack(">I", b[:4])[0]
-                parts = b[4:].split(b"\0")
-                if 0 < n < 64:
-                    for i in range(0, 2 * n, 2):
-                        if i + 1 < len(parts):
-                            out[parts[i].decode("utf8", "replace")] = parts[i + 1].decode("utf8", "replace")
-        elif typ == b"desc":
-            out["_sr"] = struct.unpack(">d", body[:8])[0]
-        elif typ == b"pakt":
-            out["_frames"] = struct.unpack(">q", body[8:16])[0]
-        if size < 0:
-            break
-        p += 12 + size
-    return out
-
+AUDIO_EXTS = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".caf"}
 
 PCS = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8,
        "A": 9, "A#": 10, "Bb": 10, "B": 11}
 NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-
-
-def key_label(sig, kt):
-    if sig not in PCS or kt not in ("major", "minor"):
-        return None
-    return NAMES[PCS[sig]] + ("m" if kt == "minor" else "")
 
 
 def split_of(group):
@@ -84,92 +41,114 @@ def split_of(group):
 
 
 def series(name):
-    return re.sub(r"[\s_]*\d+$", "", os.path.splitext(name)[0]).strip()
+    """The group key's variable part: the name with any trailing number/bpm stripped."""
+    s = os.path.splitext(name)[0]
+    s = re.sub(r"(?i)[\s_\-]*\d+(?:\.\d+)?\s*bpm\.?", "", s)
+    s = re.sub(r"[\s_]*\d+$", "", s)
+    return s.strip()
 
 
 def fmt_bpm(b):
-    return "-" if b is None else ("%.3f" % b).rstrip("0").rstrip(".")
+    if b is None or b == "" or b == "-":
+        return "-"
+    return ("%.3f" % float(b)).rstrip("0").rstrip(".")
 
 
-def main():
+def parse_filename(name):
+    """(bpm, key) stated by the file name, or (None, None). Tempo: '<n>bpm' anywhere."""
+    m = re.search(r"(?i)(\d+(?:\.\d+)?)\s*bpm", name)
+    bpm = float(m.group(1)) if m else None
+    key = None
+    km = re.search(r"(?<![A-Za-z])([A-G](?:#|b)?)(maj|min|major|minor|m)?(?![A-Za-z])", name)
+    if km:
+        root, mode = km.group(1), km.group(2)
+        if root in PCS:
+            if mode in ("min", "minor", "m"):
+                key = NAMES[PCS[root]] + "m"
+            elif mode in ("maj", "major"):
+                key = NAMES[PCS[root]]
+    return bpm, key
+
+
+def kind_of(path):
+    low = path.lower()
+    for word, kind in (("drum", "loop-drums"), ("perc", "perc"), ("bass", "loop-bass"),
+                       ("pad", "loop-keyboards"), ("key", "loop-keyboards"), ("arp", "loop-keyboards"),
+                       ("synth", "loop-keyboards"), ("melod", "loop-keyboards"), ("guitar", "loop-other")):
+        if word in low:
+            return kind
+    return "loop"
+
+
+def scan(root_token, corpus_dirs):
     rows = []
-    for path, bpm, key, kind, src, group in MUSIC:
-        rows.append((split_of("music:" + (group or path)), "music", path, fmt_bpm(bpm), key or "-", kind, src))
-    shake_dir = os.path.join(MUSIC_ROOT, SHAKE) if SHAKE else None
-    for f in sorted(os.listdir(shake_dir)) if shake_dir and os.path.isdir(shake_dir) else []:
-        m = re.search(r"(\d+)bpm", f)
-        if not m:
-            continue
-        group = re.sub(r"\s*\d+bpm", "", f)
-        rows.append((split_of("shake:" + group), "music", SHAKE + "/" + f, m.group(1), "-", "perc", "filename"))
+    for corpus in corpus_dirs:
+        for dp, _dn, fn in os.walk(corpus):
+            for f in sorted(fn):
+                if os.path.splitext(f)[1].lower() not in AUDIO_EXTS:
+                    continue
+                bpm, key = parse_filename(f)
+                if bpm is None and key is None:
+                    continue
+                rel_dir = os.path.relpath(dp, corpus)
+                rel = f if rel_dir == "." else rel_dir.replace(os.sep, "/") + "/" + f
+                group = root_token + ":" + series(f)
+                rows.append((split_of(group), root_token, rel, fmt_bpm(bpm), key or "-", kind_of(f), "filename"))
+    return rows
 
-    apple = []
-    for dp, _dn, fn in os.walk(APPLE_ROOT):
-        for f in sorted(fn):
-            if f.endswith(".caf"):
-                p = os.path.join(dp, f)
-                apple.append((os.path.relpath(p, APPLE_ROOT), caf_meta(p)))
-    apple.sort()
-    groups = {}
-    drum_i = 0
-    for rel, m in apple:
-        if "_frames" not in m or "beat count" not in m or m.get("time signature") != "4/4":
-            continue
-        dur = m["_frames"] / m["_sr"]
-        bpm = round(float(m["beat count"]) * 60.0 / dur, 2)
-        folder = rel.split("/")[1]
-        desc = m.get("descriptors", "")
-        key = key_label(m.get("key signature"), m.get("key type"))
-        cat = m.get("category", "")
-        is_drum = cat in ("Drums", "Percussion") and not m.get("key signature")
-        grp = "apple:" + folder + "/" + series(os.path.basename(rel))
-        if "Arrhythmic" in desc:
-            continue
-        if key:
-            rows.append((split_of(grp), "apple", rel, fmt_bpm(bpm), key, "loop-" + cat.lower().replace("/", "-"), "loopmeta"))
-        elif is_drum:
-            drum_i += 1
-            if drum_i % 2 == 0:  # half the drum loops is plenty for tempo
-                rows.append((split_of(grp), "apple", rel, fmt_bpm(bpm), "-", "loop-drums", "loopmeta"))
-        # Mix material: drums, or tonal loops whose root is known (mode may be "both" for bass lines).
-        if is_drum:
-            groups.setdefault((folder, bpm), {}).setdefault("drums", []).append(rel)
-        elif m.get("key signature") in PCS and m.get("key type") in ("major", "minor", "both"):
-            groups.setdefault((folder, bpm), {}).setdefault((PCS[m["key signature"]], m["key type"]), []).append((rel, cat))
 
-    # Mixes: drums + 2..3 tonal loops sharing pack, tempo and key, at least one with a stated mode.
-    nmix = 0
-    for (folder, bpm), g in sorted(groups.items()):
-        drums = g.get("drums", [])
-        if not drums:
-            continue
-        for pc in range(12):
-            for mode in ("major", "minor"):
-                tonal = g.get((pc, mode), [])
-                if not tonal:
-                    continue
-                both = g.get((pc, "both"), [])
-                bass = [r for r, c in both + tonal if c == "Bass"]
-                other = [r for r, c in tonal if c != "Bass"]
-                if not other:
-                    continue
-                parts = [drums[(pc + nmix) % len(drums)]]
-                if bass:
-                    parts.append(bass[0])
-                parts += [r for r in other if r not in parts][: 1 if bass else 2]
-                if len(parts) < 3:
-                    continue
-                key = NAMES[pc] + ("m" if mode == "minor" else "")
-                grp = "mix:" + folder + "/" + fmt_bpm(bpm) + "/" + key
-                rows.append((split_of(grp), "mix", " + ".join(parts), fmt_bpm(bpm), key, "mix", "mix"))
-                nmix += 1
+def from_csv(root_token, csv_path):
+    rows = []
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
+        for row in csv.reader(f):
+            if not row or row[0].startswith("#"):
+                continue
+            row = [c.strip() for c in row] + ["", "", "", "", ""]
+            path, bpm, key, kind, group = row[:5]
+            if not path:
+                continue
+            rows.append((split_of(root_token + ":" + (group or path)), root_token, path,
+                         fmt_bpm(bpm), key or "-", kind or "loop", "user"))
+    return rows
+
+
+def main(argv):
+    root_token = "music"
+    csv_path = None
+    dirs = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--root" and i + 1 < len(argv):
+            root_token = argv[i + 1]
+            i += 2
+        elif a == "--csv" and i + 1 < len(argv):
+            csv_path = argv[i + 1]
+            i += 2
+        elif a in ("-h", "--help"):
+            sys.stdout.write(__doc__)
+            return 0
+        else:
+            dirs.append(a)
+            i += 1
+    if not dirs and not csv_path:
+        sys.stderr.write("usage: make_labels.py [--root NAME] [--csv FILE] [CORPUS_DIR...] (see --help)\n")
+        return 2
+
+    rows = []
+    if csv_path:
+        rows += from_csv(root_token, csv_path)
+    if dirs:
+        rows += scan(root_token, dirs)
+    rows.sort(key=lambda r: (r[2], r[3]))
 
     print("# split\troot\tpath\tbpm\tkey\tkind\tsource")
-    print("# roots: music = ~/Music, apple = /Library/Audio/Apple Loops, mix = ' + '-joined Apple Loops paths")
+    print("# roots: music = $EVAL_MUSIC_ROOT, loops/apple = $EVAL_LOOPS_ROOT, mix = ' + '-joined loop paths")
     for r in rows:
         print("\t".join(r))
-    sys.stderr.write("%d rows, %d mixes\n" % (len(rows), nmix))
+    sys.stderr.write("%d rows\n" % len(rows))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

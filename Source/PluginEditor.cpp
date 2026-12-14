@@ -5,14 +5,36 @@ using namespace chop;
 namespace
 {
 constexpr int minimumEditorWidth = 1040;
-constexpr int minimumWaveformHeight = 156;
+constexpr int minimumWaveformHeight = 128; // the waveform shrinks first: the controls below it never clip
 // Maximum space used by the margins, transport, analysis, waveform toolbar and overview.
-constexpr int editorHeaderAndOverview = ui::TransportBar::barHeight + 196;
+constexpr int editorHeaderAndOverview = ui::TransportBar::barHeight + 186;
+constexpr int multiHeaderHeight = ui::TransportBar::barHeight + 38; // the bar, the gaps and the margins
 
 // Drops can carry several items (some hosts add companion files); the first audio file wins. Text
 // drags come from anywhere (a web page, a chat), and the check runs while the drag only hovers, so
 // their paths get the same guard as project paths before anything is checked on disk: a hovering
 // \\host\share\a.wav must not make Windows connect (and send the user's credentials) to host.
+juce::Array<juce::File> audioFiles (const juce::StringArray& items, bool fromText, int most = 1 << 30)
+{
+    juce::Array<juce::File> out;
+    for (auto item : items)
+    {
+        item = item.trim().unquoted();
+        if (item.startsWithIgnoreCase ("file://"))
+        {
+            if (fromText && ! item.startsWithIgnoreCase ("file:///"))
+                continue; // file://host/... names another machine
+            item = juce::URL (item).getLocalFile().getFullPathName();
+        }
+        if (! juce::File::isAbsolutePath (item) || (fromText && ! chop::isSafeProjectPath (item)))
+            continue;
+        const juce::File f (item);
+        if (chop::isAudioFile (f) && f.existsAsFile() && out.size() < most)
+            out.addIfNotAlreadyThere (f);
+    }
+    return out;
+}
+
 juce::File firstAudioFile (const juce::StringArray& items, bool fromText)
 {
     for (auto item : items)
@@ -57,7 +79,6 @@ juce::PropertiesFile::Options uiPreferences (const juce::String& name)
     options.applicationName = name;
     options.folderName = "ChimChops";
     options.filenameSuffix = ".settings";
-    options.osxLibrarySubFolder = "Application Support";
     return options;
 }
 
@@ -197,12 +218,12 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     setLookAndFeel (&lnf);
 
     addAndMakeVisible (transport);
-    transport.onLoad = [this] { choosFile(); };
+    transport.onLoad = [this] { if (multiOpen) multi.chooseFiles(); else choosFile(); };
     transport.onExport = [this] { showExportMenu(); };
     transport.onKit = [this] { showKitMenu(); };
     transport.onPlayToggle = [this] { togglePlay(); };
-    transport.onUndo = [this] { proc.undo(); refreshAll(); };
-    transport.onRedo = [this] { proc.redo(); refreshAll(); };
+    transport.onUndo = [this] { if (multiOpen) multi.undo(); else proc.undo(); refreshAll(); };
+    transport.onRedo = [this] { if (multiOpen) multi.redo(); else proc.redo(); refreshAll(); };
     transport.onCancel = [this] { proc.cancelWork(); };
 
     addAndMakeVisible (analysis);
@@ -223,16 +244,22 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     inspector.onChanged = [this] { refreshAll(); };
     global.onChanged = [this] { refreshAll(); };
     global.onRunChop = [this] { runChop(); };
-    patternPanel.onChanged = [this] { refreshAll(); };
     inspector.onFxModeChanged = [this] { workspace.setTab (workspace.getTab()); };
-    patternPanel.onDragOut = [this] { dragPattern(); };
+    globalShaping.onChanged = [this] { refreshAll(); };
+    globalShaping.onDragOut = [this] { dragSequence(); };
     stems.onHeightChanged = [this] { resized(); };
 
     // The right-hand workspace hosts the three contextual sections; the editor only switches tabs.
     addAndMakeVisible (workspace);
     workspace.onTabChanged = [this] { refreshAll(); };
+    workspace.setGlobalPage (&globalShaping); // one instrument: its envelopes, LFO and random, in either view
+    workspace.setPadEnvelopePage (&padEnvelopes);
+    padEnvelopes.onChanged = [this] { inspector.refresh(); };
 
     addAndMakeVisible (waveTools);
+    addChildComponent (trackTabs);
+    trackTabs.onChanged = [this] { wave.viewLen = 0.0; refreshAll(); };
+    trackTabs.onChooseFiles = [this] { choosFile(); };
     waveTools.onZoomOut = [this] { wave.zoomAround (proc.getPlayhead(), 2.0); };
     waveTools.onZoomIn = [this] { wave.zoomAround (proc.getPlayhead(), 0.5); };
     waveTools.onFit = [this] {
@@ -271,6 +298,46 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     };
     transport.onYouTube = [this] { setYouTubeOpen (! youtubeOpen); }; // the button toggles the view
 
+    addChildComponent (multi);
+    multi.onPadsChanged = [this] {
+        pads.refresh();
+        for (const auto& bank : floatingBanks)
+            if (bank != nullptr && bank->isShowing())
+                bank->grid.refresh();
+        inspector.refresh();
+    };
+    transport.onEngine = [this] (bool useMulti) {
+        proc.getMultisampler().setEngine (useMulti ? ms::Engine::Multisampler : ms::Engine::Chopper);
+        syncEngine();
+        if (multiOpen)
+            multi.startFromChops(); // the chopped track is its first sample
+        refreshAll();
+    };
+    transport.onInit = [this] {
+        juce::PopupMenu m;
+        m.addItem (1, "Init the plug-in (clear tracks, pads, the step row and the multisampler)");
+        const auto safe = juce::Component::SafePointer<FlayrChopEditor> (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport),
+                         [safe] (int r) {
+                             if (r != 1 || safe == nullptr)
+                                 return;
+                             for (int& note : safe->heldNotes)
+                                 if (const int n = std::exchange (note, -1); n >= 0)
+                                     safe->proc.triggerFromUI (n, false);
+                             safe->heldKeys.reset();
+                             if (! safe->proc.initialise())
+                                 return;
+                             safe->setYouTubeOpen (false);
+                             safe->setPadFxOpen (false);
+                             safe->openPadEnvelopes (false);
+                             safe->setAppearanceOpen (false);
+                             safe->setWorkspaceTab (0);
+                             safe->wave.resetView();
+                             safe->refreshAll();
+                             safe->syncEngine();
+                         });
+    };
+
     addChildComponent (appearance);
     appearance.onChanged = [this] { applyTheme(); };
     appearance.onDismissed = [this] { appearanceOpen = false; };
@@ -291,10 +358,11 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
         constexpr int defaultWidth = 1240;
         const int needed = editorHeaderAndOverview + minimumWaveformHeight
                            + workspace.minimumHeightForWidth (defaultWidth - 28);
-        setSize (defaultWidth, juce::jmax (860, needed));
+        setSize (defaultWidth, juce::jmax (890, needed));
     }
     refreshAll();
     wave.resetView();
+    syncEngine();
     startTimerHz (30);
 }
 
@@ -382,7 +450,7 @@ void FlayrChopEditor::refreshAll()
     inspector.setRangeAvailable (wave.hasRange());
     inspector.refresh();
     global.refresh();
-    patternPanel.refresh();
+    globalShaping.refresh();
 
     if (proc.hasSample())
     {
@@ -405,7 +473,8 @@ void FlayrChopEditor::refreshAll()
         wave.setStemView (false);
     waveTools.setViewButtons (canShowStems, wave.isStemView());
     waveTools.setSnap (proc.snapUI);
-    overview.setVisible (proc.hasSample()); // no hollow navigation strip before a track exists
+    trackTabs.refresh();
+    overview.setVisible (proc.hasSample() && ! multiOpen); // no hollow navigation strip before a track exists
     workspace.refresh();
     resized();
 
@@ -462,8 +531,36 @@ void FlayrChopEditor::setYouTubeOpen (bool shouldBeOpen)
     grabKeyboardFocus();
 }
 
+void FlayrChopEditor::syncEngine()
+{
+    const bool wanted = proc.getMultisampler().getEngine() == ms::Engine::Multisampler;
+    if (wanted == multiOpen)
+        return;
+    if (wanted)
+    {
+        setYouTubeOpen (false);
+        for (auto& note : heldNotes)
+            if (const int n = std::exchange (note, -1); n >= 0)
+                proc.triggerFromUI (n, false);
+        heldKeys.reset();
+        proc.stop(); // the chopper's transport has no button in this view
+    }
+    multiOpen = wanted;
+    multi.setActive (multiOpen);
+    transport.setMulti (multiOpen);
+    workspace.setTab (ui::WorkspacePanel::Tab::Pad);
+    // It needs more height than the chopper: grow the window if the screen has room.
+    resized();
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()); display != nullptr && getHeight() < lastMinimumHeight)
+        setSize (getWidth(), juce::jmin (lastMinimumHeight, display->userArea.getHeight() - 40));
+    refreshAll();
+}
+
 void FlayrChopEditor::timerCallback()
 {
+    syncEngine(); // a project can change it too
+    if (multiOpen)
+        multi.tick();
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
         reverseKeyHeld = false;
@@ -510,8 +607,7 @@ void FlayrChopEditor::timerCallback()
 
     transport.refresh();
     analysis.updateDynamic();
-    if (patternPanel.isShowing())
-        patternPanel.tick();
+    globalShaping.tick();
 
     // Structural changes (a load finishing, stems arriving, background work starting) do a full
     // refresh; ordinary playback ticks do not.
@@ -538,7 +634,7 @@ void FlayrChopEditor::paint (juce::Graphics& g)
 
 void FlayrChopEditor::paintOverChildren (juce::Graphics& g)
 {
-    if (! fileHover)
+    if (! fileHover || multiOpen) // the map shows its own drop target
         return;
     g.setColour (proc.theme.accent().withAlpha (0.10f));
     g.fillRect (getLocalBounds());
@@ -546,14 +642,16 @@ void FlayrChopEditor::paintOverChildren (juce::Graphics& g)
     g.drawRect (getLocalBounds(), 2);
     g.setFont (ui::font (21.0f, true));
     g.setColour (ui::text);
-    g.drawText ("Drop to load", getLocalBounds(), juce::Justification::centred);
+    const int target = hoverPad >= 0 ? hoverPad : proc.selectedPad;
+    g.drawText (proc.hasSample() ? "Drop to add to pad " + ui::padLabel (target) + " (round robin)" : juce::String ("Drop to load"), getLocalBounds(), juce::Justification::centred);
 }
 
 void FlayrChopEditor::resized()
 {
     // Size the constraint against the narrowest supported layout so it remains valid during a drag.
     const int workspaceMinimum = workspace.minimumHeightForWidth (minimumEditorWidth - 28);
-    const int minimumHeight = editorHeaderAndOverview + minimumWaveformHeight + workspaceMinimum;
+    const int minimumHeight = multiOpen ? multiHeaderHeight + ui::MultiPanel::minimumHeight + workspaceMinimum
+                                        : editorHeaderAndOverview + minimumWaveformHeight + workspaceMinimum;
     if (minimumHeight != lastMinimumHeight)
     {
         // Applying the constraint may call resized() again when changing to a taller layout.
@@ -567,11 +665,25 @@ void FlayrChopEditor::resized()
 
     // Header: identity and source on the left, transport in the middle, actions on the right.
     transport.setBounds (r.removeFromTop (ui::TransportBar::barHeight));
-    r.removeFromTop (compact ? 8 : 10);
+    r.removeFromTop (8);
+
+    // The multisampler takes the place of the track and its waveform; the pads and tabs stay.
+    multi.setVisible (multiOpen);
+    analysis.setVisible (! multiOpen);
+    workspace.setVisible (true);
+    if (multiOpen)
+    {
+        const int gapBelow = compact ? 8 : 10;
+        const int lowerHeight = juce::jmax (workspace.minimumHeightForWidth (r.getWidth()),
+                                            juce::jmin (r.getHeight() * 44 / 100, r.getHeight() - ui::MultiPanel::minimumHeight - gapBelow));
+        workspace.setBounds (r.removeFromBottom (lowerHeight));
+        r.removeFromBottom (gapBelow);
+        multi.setBounds (r);
+    }
 
     // Musical context, in its own readable band.
-    analysis.setBounds (r.removeFromTop (compact ? 62 : 70));
-    r.removeFromTop (compact ? 8 : 10);
+    analysis.setBounds (r.removeFromTop (compact ? 62 : 64));
+    r.removeFromTop (8);
 
     const int workspaceGap = compact ? 8 : 10;
     const int toolsHeight = compact ? 30 : 34;
@@ -586,6 +698,11 @@ void FlayrChopEditor::resized()
 
     const auto sourceArea = r; // the toolbar, waveform and overview: what the YouTube panel replaces
 
+    // The tracks: taken from the waveform's height, so the window needs no more room.
+    const bool tabsShown = ! proc.getTracks().empty();
+    trackTabs.setBounds (tabsShown ? r.removeFromTop (ui::TrackTabs::height) : juce::Rectangle<int>());
+    if (tabsShown)
+        r.removeFromTop (4);
     waveTools.setBounds (r.removeFromTop (toolsHeight));
     r.removeFromTop (toolsGap);
 
@@ -601,11 +718,13 @@ void FlayrChopEditor::resized()
     }
     wave.setBounds (r);
     overview.setBounds (overviewArea);
-    workspace.setBounds (lower);
+    if (! multiOpen)
+        workspace.setBounds (lower);
 
-    wave.setVisible (! youtubeOpen);
-    waveTools.setVisible (! youtubeOpen);
-    overview.setVisible (! youtubeOpen && proc.hasSample());
+    wave.setVisible (! youtubeOpen && ! multiOpen);
+    waveTools.setVisible (! youtubeOpen && ! multiOpen);
+    trackTabs.setVisible (! youtubeOpen && ! multiOpen && tabsShown);
+    overview.setVisible (! youtubeOpen && ! multiOpen && proc.hasSample());
     youtubePanel.setVisible (youtubeOpen);
     youtubePanel.setBounds (youtubeOpen ? sourceArea : juce::Rectangle<int>());
 
@@ -647,10 +766,10 @@ void FlayrChopEditor::deleteSelection()
     refreshAll();
 }
 
-juce::File FlayrChopEditor::patternsFolder()
+juce::File FlayrChopEditor::sequencesFolder()
 {
     // Permanent, like the slices: a DAW keeps referencing a dropped file where it was dropped from.
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Patterns");
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Sequences");
 }
 
 juce::File FlayrChopEditor::slicesFolder()
@@ -659,9 +778,9 @@ juce::File FlayrChopEditor::slicesFolder()
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChimChops").getChildFile ("Slices");
 }
 
-void FlayrChopEditor::dragPattern()
+void FlayrChopEditor::dragSequence()
 {
-    const auto file = proc.exportPatternMidi (patternsFolder());
+    const auto file = proc.exportSequenceMidi (sequencesFolder());
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
 }
@@ -720,13 +839,15 @@ bool FlayrChopEditor::keyPressed (const juce::KeyPress& k)
 {
     if (focusIsEditingText())
         return false;
-    if (handleReverseKey (k))
-        return true;
     if (k == juce::KeyPress::escapeKey && appearanceOpen)
     {
         setAppearanceOpen (false);
         return true;
     }
+    if (multiOpen) // none of the pads' keys may reach them from here
+        return multi.handleKey (k);
+    if (handleReverseKey (k))
+        return true;
     if (k == juce::KeyPress::escapeKey && youtubeOpen)
     {
         setYouTubeOpen (false);
@@ -837,6 +958,8 @@ void FlayrChopEditor::releasePadKeys()
 
 bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 {
+    if (multiOpen)
+        return multi.handleKeyState (isKeyDown, focusIsEditingText());
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
         reverseKeyHeld = false;
@@ -872,12 +995,40 @@ bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 //==============================================================================
 bool FlayrChopEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return firstAudioFile (files, false) != juce::File();
+    return multiOpen || proc.hasSample() ? ui::MultiPanel::canImport (files) : firstAudioFile (files, false) != juce::File();
 }
 
-void FlayrChopEditor::filesDropped (const juce::StringArray& files, int, int)
+void FlayrChopEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
     fileHover = false;
+    if (multiOpen)
+    {
+        const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y)));
+        hoverPad = -1;
+        highlightDropTarget (-1);
+        if (pad >= 0)
+            multi.addToPad (files, pad, false);
+        else
+            multi.dropFiles (files, multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        refreshAll();
+        return;
+    }
+    hoverPad = -1;
+    highlightDropTarget (-1);
+    // On a pad: the pad's slice and these take turns, in the multisampler.
+    if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad >= 0)
+    {
+        addToMulti (files, pad);
+        return;
+    }
+    // Anywhere else: each one a track, beside those already here.
+    if (const auto all = audioFiles (files, false, FlayrChopProcessor::kMaxTracks); all.size() > 1 && ! proc.isFileMissing())
+    {
+        wave.viewLen = 0.0;
+        proc.addTracks (all);
+        refreshAll();
+        return;
+    }
     loadDropped (firstAudioFile (files, false));
     repaint();
 }
@@ -885,6 +1036,25 @@ void FlayrChopEditor::filesDropped (const juce::StringArray& files, int, int)
 bool FlayrChopEditor::isInterestedInTextDrag (const juce::String& text)
 {
     return firstAudioFile (juce::StringArray::fromLines (text), true) != juce::File();
+}
+
+void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
+{
+    if (multiOpen)
+    {
+        multi.setDropHover (multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); pad != hoverPad)
+        {
+            hoverPad = pad;
+            highlightDropTarget (pad);
+        }
+    }
+    else if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad != hoverPad)
+    {
+        hoverPad = pad;
+        highlightDropTarget (pad);
+        repaint();
+    }
 }
 
 void FlayrChopEditor::textDropped (const juce::String& text, int, int)
@@ -898,21 +1068,39 @@ void FlayrChopEditor::loadDropped (const juce::File& f)
 {
     if (! f.existsAsFile())
         return;
+    if (multiOpen)
+    {
+        multi.dropFiles ({ f.getFullPathName() }, { -1, -1 });
+        return;
+    }
     wave.viewLen = 0.0;
-    proc.loadFile (f);
+    proc.loadFile (f); // beside the track on screen once that has slices, else in its place
+}
+
+void FlayrChopEditor::addToMulti (const juce::StringArray& paths, int pad)
+{
+    proc.getMultisampler().setEngine (ms::Engine::Multisampler);
+    syncEngine();
+    multi.addToPad (paths, pad, true);
+    refreshAll();
 }
 
 void FlayrChopEditor::choosFile()
 {
     chooser = std::make_unique<juce::FileChooser> ("Load a sample", juce::File(), chop::audioFileWildcards().joinIntoString (";"));
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
                           [this] (const juce::FileChooser& fc) {
-                              const auto f = fc.getResult();
-                              if (f.existsAsFile())
-                              {
-                                  wave.viewLen = 0.0;
-                                  proc.loadFile (f);
-                              }
+                              juce::Array<juce::File> files;
+                              for (const auto& f : fc.getResults())
+                                  if (f.existsAsFile())
+                                      files.add (f);
+                              wave.viewLen = 0.0;
+                              if (files.size() == 1 || (files.size() > 1 && proc.isFileMissing()))
+                                  proc.loadFile (files[0]);
+                              else if (files.size() > 1)
+                                  proc.addTracks (files);
+                              refreshAll();
                           });
 }
 

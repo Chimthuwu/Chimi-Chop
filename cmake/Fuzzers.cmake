@@ -7,9 +7,9 @@
 #   fuzz_model_parser   the stem model's header/tensor parser (checksum bypassed in the harness only)
 #   fuzz_stem_cache     the on-disk stem cache (stems.txt + FLAC stems) through loadCachedStems
 #
-# Engine: libFuzzer when the compiler has it (clang on Linux, Homebrew/upstream LLVM on macOS),
-# otherwise tests/fuzz/FuzzDriver.cpp, a coverage-guided mutator built on SanitizerCoverage (Apple
-# clang ships no libFuzzer). Either way the targets run with ASan + UBSan. scripts/fuzz.sh runs them.
+# Engine: libFuzzer when the compiler has it (clang on Linux), otherwise
+# tests/fuzz/FuzzDriver.cpp, a coverage-guided mutator built on SanitizerCoverage. Either way
+# the targets run with ASan + UBSan. scripts/fuzz.sh runs them.
 
 include_guard(GLOBAL)
 
@@ -66,11 +66,7 @@ endif()
 function(_flayr_chop_fuzz_setup target)
     target_compile_options(${target} PRIVATE ${_fuzz_compile})
     target_link_options(${target} PRIVATE ${_fuzz_link})
-    if(APPLE)
-        set_target_properties(${target} PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
-    endif()
     if(TARGET flayr_chop_fuzz_driver)
-        set_target_properties(flayr_chop_fuzz_driver PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
         get_target_property(_type ${target} TYPE)
         if(_type STREQUAL "EXECUTABLE")
             # Whole archive is not needed: FuzzDriver.cpp defines main, so the linker always pulls it in.
@@ -108,7 +104,7 @@ foreach(_name sample_load state_restore stem_cache)
     target_sources(${_t} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../tests/fuzz/${_t}.cpp" ${FLAYR_CHOP_SOURCES})
     target_include_directories(${_t} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../Source" "${CMAKE_CURRENT_LIST_DIR}/../tests/fuzz")
     target_compile_definitions(${_t} PRIVATE
-        JucePlugin_Name="ChimChops" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimChops" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
         FLAYR_CHOP_FIXTURES="${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
     target_link_libraries(${_t} PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags

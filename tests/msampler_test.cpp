@@ -556,7 +556,11 @@ Model fullModel (bool longPaths)
         z.end = kMaxFrame - 1;
         z.loopStart = kMaxFrame - 3;
         z.loopEnd = kMaxFrame - 2;
-        z.reverse = z.loop = z.mute = true;
+        z.reverse = z.loop = z.mute = z.pingPong = true;
+        z.loopFade = 0.4321f;
+        z.oneShot = i % 2 == 0;
+        z.chop = i % 64;
+        z.play = kMaxFrame - 3;
         sanitise (z);
         m.zones.push_back (z);
     }
@@ -758,6 +762,8 @@ std::vector<float> playPads (FlayrChopProcessor& p)
     p.setRateAndBufferSizeDetails (48000.0, 256);
     p.prepareToPlay (48000.0, 256);
     CHECK (wait (p), "never settled");
+    const auto engine = p.getMultisampler().getEngine();
+    p.getMultisampler().setEngine (Engine::Chopper); // or the pads get no notes
     std::vector<float> out;
     juce::AudioBuffer<float> buf (p.getTotalNumOutputChannels(), 256);
     for (int b = 0; b < 60; ++b)
@@ -772,6 +778,7 @@ std::vector<float> playPads (FlayrChopProcessor& p)
         out.insert (out.end(), buf.getReadPointer (1), buf.getReadPointer (1) + 256);
     }
     pump (0.1); // Follow MIDI selects the pad just played on the next timer tick: let it, before anything else
+    p.getMultisampler().setEngine (engine);
     return out;
 }
 
@@ -1005,7 +1012,7 @@ void fullProject()
         pad.gainDb = -3.1234567f;
         pad.pan = 0.1234567f;
         pad.filter = -0.1234567f;
-        pad.attackMs = 12.345678f;
+        pad.ownEnv = true; pad.env.amp.attackMs = 12.345678f;
         pad.choke = 3;
         for (auto& f : pad.fx.eqFreq)
             f = 1234.5678f;
@@ -1071,6 +1078,142 @@ void kits()
     CHECK (p.loadKit (plain, error) && wait (p), "%s", error.toRawUTF8());
     CHECK (m.getModel() == before && m.getEngine() == Engine::Multisampler, "loading a kit changed the multisampler");
 }
+
+//==============================================================================
+// Both engines in the real processor: the host's notes reach the selected one and leave no trace in
+// the other.
+struct Host
+{
+    FlayrChopProcessor& p;
+    juce::AudioBuffer<float> buf;
+    explicit Host (FlayrChopProcessor& processor) : p (processor)
+    {
+        p.setRateAndBufferSizeDetails (48000.0, 256);
+        p.prepareToPlay (48000.0, 256);
+        buf.setSize (p.getTotalNumOutputChannels(), 256);
+    }
+    // The loudest sample of the last of `blocks`; the messages go into the first.
+    float run (int blocks, std::initializer_list<juce::MidiMessage> messages = {})
+    {
+        juce::MidiBuffer midi;
+        for (const auto& m : messages)
+            midi.addEvent (m, 100);
+        for (int b = 0; b < blocks; ++b)
+        {
+            p.processBlock (buf, midi);
+            CHECK (midi.isEmpty(), "MIDI is passed on");
+        }
+        return buf.getMagnitude (0, 256);
+    }
+};
+juce::MidiMessage on (int note, int channel = 1) { return juce::MidiMessage::noteOn (channel, note, (juce::uint8) 100); }
+juce::MidiMessage off (int note, int channel = 1) { return juce::MidiMessage::noteOff (channel, note); }
+
+void routing()
+{
+    FlayrChopProcessor p;
+    auto& m = p.getMultisampler();
+    p.loadFile (writeTone ("route/chop.wav", 300, 480000, 48000.0, 2, 300.0));
+    CHECK (wait (p), "never loaded");
+    p.chop (chop::analysis::ChopMode::Even, 8, 0);
+    CHECK (wait (p), "never settled");
+    const auto asset = m.importFiles ({ writeTone ("route/multi.wav", 301, 480000, 48000.0, 2, 1000.0) }).assets[0];
+    auto zone = *find (m.getModel().zones, addZoneFor (m, asset));
+    zone.tracking = 0.0f; // the same at every key
+    m.setZone (zone);
+    CHECK (wait (p), "never loaded");
+    Host h (p);
+    const int pad = chop::kFirstPadNote;
+    pump (0.1);
+
+    // Neither sounds by itself; the chopper is selected, and its notes don't reach the multisampler.
+    CHECK (h.run (4) == 0.0f, "noise");
+    CHECK (h.run (4, { on (pad) }) > 0.1f && h.run (4, { on (pad + 80) }) > 0.0f, "the chopper is silent");
+    h.run (400, { off (pad), off (pad + 80) });
+    h.run (2, { juce::MidiMessage::allNotesOff (1) });
+    CHECK (h.run (100) == 0.0f && h.run (4, { on (pad + 80) }) == 0.0f, "the multisampler played while the chopper was selected");
+    h.run (2, { off (pad + 80) });
+
+    // Selected: it plays, and the notes do nothing to the pads.
+    const auto chopper = chopperPart (save (p));
+    const auto notes = [&] { std::vector<int> v; for (int i = 0; i < chop::kNumPads; ++i) v.push_back (p.getPadNote (i)); return v; }();
+    const int selectedPad = p.selectedPad;
+    m.setEngine (Engine::Multisampler);
+    p.learnPad = 3;
+    for (int n = 0; n < 128; ++n)
+        h.run (1, { on (n), off (n) });
+    CHECK (h.run (20, { on (pad + 4) }) > 0.4f, "the multisampler is silent");
+    pump (0.2);
+    const auto same = [&] { std::vector<int> v; for (int i = 0; i < chop::kNumPads; ++i) v.push_back (p.getPadNote (i)); return v; }();
+    CHECK (p.learnPad == 3 && p.learnedNote == -1 && same == notes && p.selectedPad == selectedPad, "a note reached MIDI learn or Follow MIDI");
+    p.learnPad = -1;
+    CHECK (chopperPart (save (p)) == chopper, "the multisampler's notes changed the pads: %s", difference (chopperPart (save (p)), chopper).toRawUTF8());
+
+    // The chopper's volume, filter and OTT aren't the multisampler's, nor the other way round.
+    const auto set = [&] (const char* id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+    const float level = h.run (20);
+    for (const auto& [id, v] : { std::pair ("volume", -48.0f), { "filter", -100.0f }, { "ott", 100.0f }, { "msAttack", 1000.0f } })
+        set (id, v);
+    CHECK (std::abs (h.run (100) - level) < 0.001f, "the chopper's controls change the multisampler: %f to %f", level, h.run (1));
+    for (const auto& [id, v] : { std::pair ("volume", 0.0f), { "filter", 0.0f }, { "ott", 0.0f }, { "msAttack", 1.0f } })
+        set (id, v);
+    set ("msGain", -6.0f);
+    CHECK (std::abs (h.run (100) / level - 0.5012f) < 0.002f, "its own volume: %f", h.run (1) / level);
+    set ("msGain", 0.0f);
+
+    // Auditioned pads still play the chopper.
+    h.run (200, { off (pad + 4) });
+    CHECK (h.run (2) == 0.0f, "a released note goes on");
+    p.triggerPadFromUI (0, true);
+    CHECK (h.run (10) > 0.1f, "a pad can't be auditioned");
+    p.triggerPadFromUI (0, false);
+    h.run (400);
+
+    // Changing engines lets go of held notes, and late note-offs do no harm. The pedal reaches both.
+    h.run (20, { on (60) });
+    m.setEngine (Engine::Chopper);
+    h.run (200);
+    CHECK (h.run (1) == 0.0f, "a multisampler note hangs after the change");
+    h.run (4, { off (60), juce::MidiMessage::controllerEvent (1, 64, 127), on (pad) });
+    m.setEngine (Engine::Multisampler);
+    h.run (200, { off (pad) });
+    CHECK (h.run (1) == 0.0f, "a pad hangs after the change");
+    h.run (4, { on (60) });
+    CHECK (h.run (200, { off (60) }) > 0.1f, "the pedal pressed before the change was lost");
+    h.run (200, { juce::MidiMessage::controllerEvent (1, 64, 0) });
+    CHECK (h.run (1) == 0.0f, "pedal up");
+
+    // Mono: the two sides summed, as for the chopper.
+    h.run (20, { on (60) });
+    const float stereo = h.buf.getMagnitude (0, 0, 256);
+    {
+        FlayrChopProcessor mono;
+        juce::AudioProcessor::BusesLayout layout = mono.getBusesLayout();
+        layout.outputBuses.getReference (0) = juce::AudioChannelSet::mono();
+        CHECK (mono.setBusesLayout (layout), "mono layout");
+        load (mono, save (p));
+        CHECK (wait (mono) && mono.getMultisampler().getEngine() == Engine::Multisampler, "the engine choice wasn't restored");
+        Host one (mono);
+        CHECK (one.run (20, { on (60) }) > 0.1f && one.run (1) <= stereo + 0.001f, "mono output");
+    }
+
+    // An older project: chopper selected, the multisampler's controls at their defaults, all silent.
+    set ("msGain", -20.0f);
+    auto legacy = treeOf (save (p)).createCopy();
+    legacy.removeChild (legacy.getChildWithName (kStateTag), nullptr);
+    auto params = legacy.getChildWithName (p.apvts.state.getType());
+    for (int i = params.getNumChildren(); --i >= 0;)
+        if (params.getChild (i).getProperty ("id").toString().startsWith ("ms"))
+            params.removeChild (i, nullptr);
+    CHECK (h.run (10) > 0.01f, "not playing before the older project opens");
+    load (p, blobOf (legacy));
+    CHECK (m.getEngine() == Engine::Chopper && *p.apvts.getRawParameterValue ("msGain") == 0.0f && std::abs (*p.apvts.getRawParameterValue ("msRelease") - 50.0f) < 0.01f,
+           "an older project keeps the last one's multisampler controls");
+    h.run (200);
+    CHECK (h.run (1) == 0.0f, "the last project's note hangs");
+    CHECK (wait (p), "never settled");
+    CHECK (h.run (4, { on (pad) }) > 0.1f, "the older project's pads are silent");
+}
 } // namespace
 
 int main()
@@ -1084,7 +1227,7 @@ int main()
     const std::pair<const char*, void (*)()> tests[] = { { "names", names }, { "editing", editing }, { "loading", loading }, { "memory", memory },
                                                          { "cancelling", cancelling }, { "reducedCopies", reducedCopies }, { "snapshots", snapshots },
                                                          { "concurrentReading", concurrentReading }, { "state", state }, { "project", project },
-                                                         { "fullProject", fullProject }, { "kits", kits } };
+                                                         { "fullProject", fullProject }, { "kits", kits }, { "routing", routing } };
     for (const auto& [name, test] : tests)
     {
         std::printf ("-- %s\n", name);

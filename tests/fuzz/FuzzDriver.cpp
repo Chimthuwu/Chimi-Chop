@@ -39,10 +39,6 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#endif
-
 extern "C" int LLVMFuzzerTestOneInput (const uint8_t* data, size_t size);
 extern "C" __attribute__ ((weak)) int LLVMFuzzerInitialize (int* argc, char*** argv);
 extern "C" void __sanitizer_set_death_callback (void (*callback) (void));
@@ -265,15 +261,9 @@ std::atomic<bool> dumping { false };
 // Time the machine was awake: a laptop going to sleep mid-run must not look like a hung input.
 long long nowMs()
 {
-#if defined(__APPLE__)
-    timespec ts {};
-    clock_gettime (CLOCK_UPTIME_RAW, &ts);
-    return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-#else
     timespec ts {};
     clock_gettime (CLOCK_MONOTONIC, &ts); // Linux: stops while suspended
     return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-#endif
 }
 
 void dumpCurrent (const char* kind)
@@ -304,13 +294,6 @@ void onTerminate()
 
 size_t rssMb()
 {
-#if defined(__APPLE__)
-    mach_task_basic_info info {};
-    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info (mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t) &info, &count) == KERN_SUCCESS)
-        return (size_t) (info.resident_size >> 20);
-    return 0;
-#else
     long pages = 0, resident = 0;
     if (FILE* f = std::fopen ("/proc/self/statm", "r"))
     {
@@ -319,7 +302,6 @@ size_t rssMb()
         std::fclose (f);
     }
     return (size_t) resident * (size_t) sysconf (_SC_PAGESIZE) >> 20;
-#endif
 }
 
 void watchdog()

@@ -4,7 +4,7 @@ dist/
 demos/
 *.wav
 !tests/fixtures/*.wav
-.DS_Store
-tests/eval/music_local.py
 tests/eval/labels.local.tsv
+.DS_Store
 __pycache__/
+.wrangler/

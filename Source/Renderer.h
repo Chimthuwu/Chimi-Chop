@@ -73,10 +73,16 @@ struct PadJob
     uint32_t mask = 0xffffffffu;
     std::array<float, kMaxStems> stemGain { 1, 1, 1, 1, 1, 1 };
     bool formant = false;
+    // A pad of a track not on screen: from its own source at its own tempo (see PadRender::own).
+    SourcePtr source;
+    double speed = 1.0;
+    float semis = 0.0f;
+    bool hqStretch = true;
+    uint64_t key = 0;
 
     bool sameAs (const PadJob& o) const
     {
-        return pad == o.pad && std::abs (startSec - o.startSec) < 1e-9 && std::abs (endSec - o.endSec) < 1e-9
+        return pad == o.pad && source == o.source && key == o.key && std::abs (startSec - o.startSec) < 1e-9 && std::abs (endSec - o.endSec) < 1e-9
                && std::abs (keyShift - o.keyShift) < 1e-4f && std::abs (stretch - o.stretch) < 1e-4f && mask == o.mask
                && stemGain == o.stemGain && formant == o.formant;
     }
@@ -114,6 +120,7 @@ private:
     bool renderMain (const RenderSettings&, uint64_t ticket);
     bool renderKeys (const KeysSettings&, const Rendered&, const RenderSettings& main, uint64_t ticket);
     bool renderPad (const PadJob&, const Rendered&, const RenderSettings& main, uint64_t mainTicketAtStart);
+    bool renderOwn (const PadJob&, uint64_t mainTicketAtStart);
     StereoPtr mixSlice (const Source&, double startSec, double endSec, uint32_t mask, const std::array<float, kMaxStems>& gains) const;
 
     Published<Rendered>& renderedOut;

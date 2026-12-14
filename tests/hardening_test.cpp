@@ -755,7 +755,7 @@ static void stateXml()
         for (int i = 0; i < chop::kNumPads; ++i)
         {
             juce::ValueTree t ("Pad");
-            for (auto* name : { "index", "cue", "end", "gain", "pan", "keyShift", "stretch", "filter", "favorite", "attack", "release",
+            for (auto* name : { "index", "cue", "end", "gain", "pan", "keyShift", "stretch", "filter", "favorite", "env",
                                 "mode", "reverse", "choke", "stems" })
                 t.setProperty (name, juce::String (i) + ".123456789012", nullptr);
             s.appendChild (t, nullptr);

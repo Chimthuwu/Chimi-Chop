@@ -53,9 +53,19 @@ struct Zone
     float gainDb = 0.0f, pan = 0.0f;
     int64_t start = 0, end = -1; // frames at the file's own rate; a negative end is the file's end
     bool reverse = false;
-    bool loop = false; // forward
+    bool loop = false;
     int64_t loopStart = 0, loopEnd = -1;
+    bool pingPong = false;  // the loop goes back and forth
+    float loopFade = 0.0f;  // of the seam, 0..1 of the longest there is audio for (see loopFade())
+    bool oneShot = false;   // plays to its end whatever the key does, and never loops
+    int pad = -1;           // whose settings and effects it goes through; -1: the pad of its key, if it has one key
     bool mute = false, solo = false;
+    // The chopper's pad this is a slice of, or -1. The chopper then plays it, with all that pad does;
+    // the rest here is a copy, for display and for when there is no such slice.
+    int chop = -1;
+
+    // Where a note starts playing, between start and end. -1: from the start (backwards: from the end).
+    int64_t play = -1;
 
     bool operator== (const Zone& o) const
     {
@@ -63,7 +73,8 @@ struct Zone
                && layer == o.layer && name == o.name && colour == o.colour && key == o.key && velocity == o.velocity && select == o.select
                && root == o.root && cents == o.cents && tracking == o.tracking && gainDb == o.gainDb && pan == o.pan && start == o.start
                && end == o.end && reverse == o.reverse && loop == o.loop && loopStart == o.loopStart && loopEnd == o.loopEnd
-               && mute == o.mute && solo == o.solo;
+               && mute == o.mute && solo == o.solo && chop == o.chop && play == o.play
+               && pingPong == o.pingPong && loopFade == o.loopFade && oneShot == o.oneShot && pad == o.pad;
     }
 };
 
@@ -207,14 +218,50 @@ inline void sanitise (Zone& z)
     sanitise (z.velocity, 1);
     sanitise (z.select);
     z.root = std::clamp (z.root, 0, 127);
+    z.chop = z.chop >= 0 && z.chop < 64 ? z.chop : -1;
+    z.pad = z.pad >= 0 && z.pad < 64 ? z.pad : -1;
     z.cents = onGrid (z.cents, -100.0f, 100.0f, 0.0f, kCentSteps);
     z.tracking = onGrid (z.tracking, 0.0f, 2.0f, 1.0f, kUnitSteps);
     z.gainDb = onGrid (z.gainDb, -60.0f, 24.0f, 0.0f, kGainSteps);
     z.pan = onGrid (z.pan, -1.0f, 1.0f, 0.0f, kUnitSteps);
     z.start = std::clamp<int64_t> (z.start, 0, kMaxFrame);
     z.end = z.end < 0 ? -1 : std::min (z.end, kMaxFrame);
+    z.play = z.play < 0 ? -1 : std::min (z.play, kMaxFrame);
     z.loopStart = std::clamp<int64_t> (z.loopStart, 0, kMaxFrame);
     z.loopEnd = z.loopEnd < 0 ? -1 : std::min (z.loopEnd, kMaxFrame);
+    z.loopFade = onGrid (z.loopFade, 0.0f, 1.0f, 0.0f, kUnitSteps);
+    z.loop = z.loop && ! z.oneShot;
+}
+
+// How loud a zone is for where Select stands. A range ends just before its upper edge, so that
+// neighbours don't both play on it; one that reaches the top includes it.
+inline float fadeWeight (const SelectRange& r, float v)
+{
+    if (v < r.lo || v > r.hi || (v == r.hi && r.hi < 1.0f && r.hi > r.lo))
+        return 0.0f;
+    return (r.fadeIn > 0.0f ? std::min (1.0f, (v - r.lo) / r.fadeIn) : 1.0f) * (r.fadeOut > 0.0f ? std::min (1.0f, (r.hi - v) / r.fadeOut) : 1.0f);
+}
+
+// A loop's crossfade: its last `frames` blend into what comes before its start, so that the jump back
+// lands where the blend has got to. `outside` is how much audio there is before the start (backwards:
+// after the end). Where that is too little, the start moves in by `shorten`.
+struct LoopFade
+{
+    double frames = 0.0, shorten = 0.0;
+};
+inline LoopFade loopFade (double outside, double length, double amount)
+{
+    const double frames = std::clamp (amount, 0.0, 1.0) * (outside >= length ? length : (outside + length) * 0.5);
+    return { frames, std::max (0.0, frames - outside) };
+}
+
+// The frame a note starts from, given the checked ends of the zone. `offset` (0..1) moves it on towards
+// the end it plays to.
+inline double playFrom (int64_t play, int64_t start, int64_t end, bool reverse, double offset)
+{
+    const auto first = (double) start, last = (double) std::max (start, end - 1);
+    const double at = play < 0 ? (reverse ? last : first) : std::clamp ((double) play, first, last);
+    return at + ((reverse ? first : last) - at) * std::clamp (offset, 0.0, 1.0);
 }
 
 inline void sanitise (Group& g)

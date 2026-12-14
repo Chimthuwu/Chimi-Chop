@@ -229,13 +229,90 @@ void Instrument::clear()
 {
     registry.forgetAll();
     model = {};
+    undoStack.clear();
+    redoStack.clear();
     status.clear();
+    ++instrumentNumber;
+    changed();
+}
+
+void Instrument::removeUnusedAssets()
+{
+    const auto all = model.assets;
+    for (const auto& a : all)
+        removeAsset (a.id); // refuses while a zone uses it
+}
+
+//==============================================================================
+// Undo
+namespace
+{
+constexpr size_t kMaxUndo = 50;
+
+// What an edit changes. An asset's rate, length and hash arrive whenever its file has loaded.
+bool sameEdit (const Model& a, const Model& b)
+{
+    return a.name == b.name && a.zones == b.zones && a.groups == b.groups
+           && std::equal (a.assets.begin(), a.assets.end(), b.assets.begin(), b.assets.end(),
+                          [] (const Asset& x, const Asset& y) { return x.id == y.id && x.path == y.path; });
+}
+} // namespace
+
+void Instrument::checkpoint()
+{
+    redoStack.clear();
+    if (! undoStack.empty() && sameEdit (undoStack.back(), model))
+        return;
+    undoStack.push_back (model);
+    if (undoStack.size() > kMaxUndo)
+        undoStack.erase (undoStack.begin());
+}
+
+bool Instrument::step (std::vector<Model>& from, std::vector<Model>& to)
+{
+    while (! from.empty() && sameEdit (from.back(), model))
+        from.pop_back(); // a checkpoint whose edit changed nothing
+    if (from.empty())
+        return false;
+    auto target = std::move (from.back());
+    from.pop_back();
+    to.push_back (model);
+    setModel (std::move (target));
+    return true;
+}
+
+void Instrument::setModel (Model m)
+{
+    std::vector<Asset> toLoad;
+    for (auto& a : m.assets)
+    {
+        const auto* now = find (model.assets, a.id);
+        if (now != nullptr && now->path == a.path)
+            a = *now; // keeps what loading it has found out
+        else
+            toLoad.push_back (a);
+    }
+    for (const auto& a : model.assets)
+        if (find (m.assets, a.id) == nullptr)
+        {
+            registry.forget (a.id);
+            status.erase (a.id);
+        }
+    // IDs are never reused, not even those of what was just undone.
+    m.nextAsset = std::max (m.nextAsset, model.nextAsset);
+    m.nextZone = std::max (m.nextZone, model.nextZone);
+    for (size_t k = 0; k < m.nextGroup.size(); ++k)
+        m.nextGroup[k] = std::max (m.nextGroup[k], model.nextGroup[k]);
+    model = std::move (m);
+    for (const auto& a : toLoad)
+        startLoad (a, true);
     changed();
 }
 
 //==============================================================================
-bool Instrument::update (double hostRate)
+bool Instrument::update (double hostRate, double pitch)
 {
+    pitch = std::isfinite (pitch) ? std::ceil (std::max (0.0, pitch)) : 0.0;
     std::vector<Registry::Result> results;
     bool any = registry.update (results);
     publishNeeded = publishNeeded || any;
@@ -259,19 +336,22 @@ bool Instrument::update (double hostRate)
         }
     }
 
-    if (publishNeeded || hostRate != lastHostRate)
+    if (publishNeeded || hostRate != lastHostRate || pitch != lastPitch)
     {
         std::map<Id, int> levels;
         for (const auto& z : model.zones)
             if (const auto* a = find (model.assets, z.asset))
-                levels[a->id] = std::max (levels[a->id], levelsNeeded (z, a->rate, hostRate));
+                levels[a->id] = std::max (levels[a->id], levelsNeeded (z, a->rate, hostRate, pitch));
         for (const auto& a : model.assets)
             registry.setLevelsNeeded (a.id, levels[a.id]);
         lastHostRate = hostRate;
+        lastPitch = pitch;
     }
     if (publishNeeded)
     {
-        channel.publish (buildSnapshot (model, [this] (Id id) { return registry.get (id); }, issues));
+        auto s = buildSnapshot (model, [this] (Id id) { return registry.get (id); }, issues);
+        s->instrument = instrumentNumber;
+        channel.publish (std::move (s));
         publishNeeded = false;
         any = true;
     }

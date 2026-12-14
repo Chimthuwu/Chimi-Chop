@@ -21,16 +21,22 @@ struct PlayZone
     int root = 60;
     float tracking = 1.0f, tune = 0.0f;
     float gain = 1.0f, pan = 0.0f;
+    int play = -1;                  // see Zone
     int start = 0, end = 0;         // frames of the original audio, checked against its length
     int loopStart = 0, loopEnd = 0; // equal: no loop
     bool reverse = false;
+    int8_t chop = -1;     // see Zone
     bool audible = true; // after mutes and solos, its own and its group's
     int16_t mapping = -1, roundRobin = -1, layer = -1; // dense slots, -1 for none
+    bool pingPong = false, oneShot = false; // see Zone
+    int8_t pad = -1;                        // likewise
+    float loopFade = 0.0f;
 };
 
 struct Snapshot
 {
     uint64_t gen = 0;            // set by Published
+    uint32_t instrument = 0;     // changes when another instrument replaces this one: IDs start again
     std::vector<PlayZone> zones; // in order of zone ID, which is also the round-robin order
     // The zones each key could start: loaded, audible, and with a consistent round-robin group.
     std::array<std::bitset<(size_t) kMaxZones>, 128> zonesOfKey;
@@ -91,6 +97,11 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
         p.gain = std::pow (10.0f, z.gainDb / 20.0f);
         p.pan = z.pan;
         p.reverse = z.reverse;
+        p.pingPong = z.pingPong;
+        p.loopFade = z.loopFade;
+        p.oneShot = z.oneShot;
+        p.pad = (int8_t) z.pad;
+        p.chop = (int8_t) z.chop;
         p.mapping = slotOf (mappingIds, z.mappingGroup);
         p.layer = slotOf (layerIds, z.layer);
         p.roundRobin = slotOf (s->roundRobinIds, z.roundRobin);
@@ -121,6 +132,7 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
             p.audio = audio.get();
             p.end = (int) (z.end < 0 ? frames : std::min (z.end, frames));
             p.start = (int) std::min<int64_t> (z.start, p.end);
+            p.play = (int) std::min<int64_t> (z.play, frames);
             if (p.start >= p.end)
             {
                 issues.push_back ({ z.id, Issue::EmptyRange });
@@ -152,11 +164,11 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
 }
 
 // The lower-rate copies a zone needs so that no key reads its audio faster than two frames a sample.
-inline int levelsNeeded (const Zone& z, double fileRate, double hostRate)
+inline int levelsNeeded (const Zone& z, double fileRate, double hostRate, double pitch = 0.0)
 {
     if (! (fileRate > 0.0) || ! (hostRate > 0.0))
         return 0;
-    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.cents / 100.0;
+    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.cents / 100.0 + pitch;
     const double octaves = std::log2 (fileRate / hostRate) + semis / 12.0;
     return std::clamp ((int) std::ceil (octaves - 1.0 - 1.0e-6), 0, PreparedAsset::kMaxLevels);
 }

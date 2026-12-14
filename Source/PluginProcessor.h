@@ -5,10 +5,14 @@
 #include <bitset>
 
 #include "Pattern.h"
+#include "Sequence.h"
 #include "Renderer.h"
 #include "SampleLoader.h"
 #include "msampler/Instrument.h"
+#include "msampler/Player.h"
 #include "ui/Theme.h"
+
+namespace ui { struct PadFace; }
 
 class FlayrChopProcessor : public juce::AudioProcessor,
                            public juce::ChangeBroadcaster,
@@ -19,7 +23,7 @@ public:
     ~FlayrChopProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override { multiPlayer.reset(); }
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -107,6 +111,26 @@ public:
     void selectAll (int bank);             // every populated pad in a bank; bank < 0: in every bank
     void selectRange (int pad);            // shift-click: everything from the anchor pad to this one
 
+    // Tracks: every sample loaded into the chopper. One is on screen (the waveform, tempo, key, stems and
+    // everything above edit it); the pads of the others keep playing, each from its own track.
+    static constexpr int kMaxTracks = 16;
+    struct TrackInfo
+    {
+        int id = 0;
+        juce::String name;
+        bool onScreen = false, missing = false, loading = false;
+    };
+    std::vector<TrackInfo> getTracks() const; // by id: the order they came in
+    int getActiveTrack() const { return activeTrack; }
+    bool showTrack (int id);                  // puts it on screen; false while a job runs
+    void removeTrack (int id);                // and clears its pads
+    void addTrack (const juce::File&);        // a new track beside the others
+    void addTracks (const juce::Array<juce::File>&); // several: loaded one after another, the first shown
+    const chop::LoadedSample* getTrackSample (int id) const; // nullptr while missing or loading
+    const chop::LoadedSample* getPadSample (int pad) const;  // of the pad's track
+    bool padOnScreen (int pad) const;         // a slice of the track on screen
+    int trackOfPad (int pad) const { return juce::isPositiveAndBelow (pad, chop::kNumPads) ? pads[(size_t) pad].track : -1; }
+
     bool hasSample() const { return sample != nullptr; }
     const chop::LoadedSample* getSample() const { return sample.get(); }
     // The resampled source (mix and stems) with its immutable display envelopes. Message thread;
@@ -146,6 +170,11 @@ public:
     juce::String redoName() const { return redoStack.empty() ? juce::String() : redoStack.back().name; }
     void clearHistory();
 
+    // INIT: back to how the plug-in starts — no track loaded, default pads, notes, parameters,
+    // step row and an empty multisampler on the chopper engine. The appearance theme is kept.
+    // False (with a status message) while a load or separation job is running.
+    bool initialise();
+
     // MIDI note each pad listens to (default C1 + pad). Notes stay unique: assigning one that another
     // pad uses swaps the two.
     int getPadNote (int pad) const;
@@ -180,7 +209,16 @@ public:
     double getHostBpm() const { return hostBpm.load(); }
 
     void triggerFromUI (int note, bool on); // computer-keyboard performance keys
+    // The multisampler editor's own notes; velocity 0 releases. Dropped while the chopper is selected.
+    void triggerMultiFromUI (int note, int velocity);
+    // Keys held on the multisampler, from anywhere: for display.
+    std::array<std::atomic<bool>, 128> multiKeysDown {};
+    const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
+    bool multiListView = false; // the multisampler shows rows instead of the map
+    // While the multisampler plays, a pad shows its samples: set by its editor (message thread).
+    std::function<void (int pad, ui::PadFace&, juce::Graphics&)> multiPadFace;
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
+    bool padPlaysMulti (int pad) const;        // the multisampler is on and something of it plays on the pad
 
     // Current audio for exports and drag-out (message thread).
     const chop::Rendered* currentRender() const { return rendered.get(); }
@@ -216,21 +254,26 @@ public:
     std::atomic<double> hostBpm { 0.0 };
     std::atomic<bool> hostPlaying { false };
     std::atomic<double> tailEstimate { 0.0 };
-    // Rhythmic patterns that play the selected pads. Set from the message thread; the audio thread
-    // generates the notes. Source pads: two or more selected pads, else every pad in the bank.
-    void setPattern (int index);
-    int getPattern() const { return patternIndex.load(); }
-    void setPatternRunning (bool);
-    bool isPatternRunning() const { return patternRunning.load(); }
-    void setPatternRate (int index);
-    int getPatternRate() const { return patternRate.load(); }
-    void setPatternGate (float fraction); // 0.1 .. 1.0 of each step
-    float getPatternGate() const { return patternGate.load(); }
-    void refreshPatternSources();
-    std::vector<int> getPatternSources() const;
-    int getPatternStep() const { return patternStep.load(); } // -1 when stopped
-    // Writes the current pattern, as played on the source pads, to a .mid file (empty File if none).
-    juce::File exportPatternMidi (const juce::File& folder) const;
+    // The step row: one bar of sixteen steps that play a pad (a slice is a pad) or a note. Set from
+    // the message thread; the audio thread generates the notes. Its pads: two or more selected pads,
+    // else every pad in the bank, for the presets to fill with.
+    void setSequence (const chop::Sequence&);
+    chop::Sequence getSequence() const;
+    void setStep (int index, const chop::Step&);
+    chop::Step getStep (int index) const;
+    void applySequencePreset (int index); // fills the row from a built-in rhythm (-1: custom)
+    int getSequencePreset() const { return sequencePreset.load(); }
+    void setSequenceRunning (bool);
+    bool isSequenceRunning() const { return sequenceRunning.load(); }
+    void setSequenceRate (int index);
+    int getSequenceRate() const { return sequenceRate.load(); }
+    void setSequenceGate (float fraction); // 0.1 .. 1.0 of each step
+    float getSequenceGate() const { return sequenceGate.load(); }
+    void refreshSequencePads();
+    std::vector<int> getSequencePads() const;
+    int getSequenceStep() const { return sequenceStep.load(); } // -1 when stopped
+    // Writes the row, as played on its pads, to a .mid file (empty File if there is nothing to write).
+    juce::File exportSequenceMidi (const juce::File& folder) const;
 
     std::atomic<int> learnPad { -1 };
     std::atomic<int> learnedNote { -1 };
@@ -249,6 +292,7 @@ private:
 
     struct HistoryEntry
     {
+        int track = 0; // whose tempo and key these are
         std::array<chop::Pad, chop::kNumPads> pads {};
         std::array<int, chop::kNumPads> notes {};
         double bpm = 120.0, firstBeat = 0.0;
@@ -304,7 +348,39 @@ private:
     juce::File sampleOriginal, sampleLibrary; // what the loaded sample saves as "path" and "libraryPath"
     uint64_t loadGeneration = 0;              // only the newest load's result is applied
     void restoreSample (const juce::String& path, const juce::String& libraryPath);
-    void loadCandidates (const juce::File& original, std::vector<juce::File> candidates, const juce::File& knownLibraryCopy);
+    enum class LoadInto { Screen, NewTrack };
+    void loadCandidates (const juce::File& original, std::vector<juce::File> candidates, const juce::File& knownLibraryCopy, LoadInto = LoadInto::Screen);
+
+    // The tracks not on screen, with everything the members above hold for the one that is.
+    struct Track
+    {
+        int id = 0;
+        std::shared_ptr<chop::LoadedSample> sample;
+        chop::SourcePtr source;
+        juce::StringArray stemNames;
+        double bpm = 120.0, firstBeat = 0.0, sourceRate = 0.0;
+        int key = 0;
+        bool minor = false, bpmFromUser = false, keyFromUser = false, refinedFromStems = false;
+        juce::File original, library, missing;
+    };
+    std::vector<Track> parked;
+    int activeTrack = 0, nextTrackId = 1;
+    std::vector<juce::ValueTree> pendingTracks; // saved ones still to load, one after another
+    bool loadingTrack = false;
+    Track parkActive();
+    void unpark (Track&&);
+    const Track* findParked (int id) const;
+    double trackLength (int id) const;
+    double speedFor (double bpm) const;
+    double targetBpmFor (double bpm) const;
+    uint64_t renderKeyOf (const Track&) const;
+    std::array<uint64_t, chop::kNumPads> renderKeys() const;
+    std::array<uint64_t, chop::kNumPads> publishedKeys {};
+    uint64_t publishedSource = 0;
+    void restoreTracks (const juce::ValueTree& sampleState); // a project's or a kit's
+    void loadNextTrack();
+    void chopOntoEmptyBank();
+    juce::ValueTree trackState (const Track&) const;
     Busy busy = Busy::None;
     std::atomic<float> progress { 0.0f };
     juce::String status;
@@ -337,11 +413,36 @@ private:
     int snapshotTicks = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
 
+    // The multisampler beside the pads. The host's notes go to one of the two engines; both always
+    // render, so what was playing rings out after a change.
     chop::ms::Instrument multisampler;
+    chop::ms::Player multiPlayer; // after the instrument: its voices go first
+    chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
+    juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
+    std::array<std::array<float, 256>, 2> multiScratch {};
+    std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiVelocity = nullptr, *rawMultiMono = nullptr, *rawMultiGlide = nullptr, *rawMultiBend = nullptr, *rawMultiLive = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
+    static constexpr std::array<const char*, 15> kMultiShapeIds { "msDecay", "msSustain", "msCutoff", "msResonance", "msHighPass", "msFilterEnv", "msFilterAttack",
+                                                                  "msFilterDecay", "msFilterSustain", "msFilterRelease", "msPitchEnv", "msPitchAttack",
+                                                                  "msPitchDecay", "msPitchSustain", "msPitchRelease" };
+    std::array<std::atomic<float>*, 15> rawMultiShape {};
+    chop::ms::Controls readMultiControls() const;
+    chop::ms::Mods readGlobalMods() const;
+    struct RawOsc
+    {
+        std::atomic<float>*wave = nullptr, *rate = nullptr, *sync = nullptr, *division = nullptr, *smooth = nullptr;
+        std::array<std::atomic<float>*, chop::ms::numModTargets> to {};
+        std::array<std::atomic<float>*, chop::ms::Mods::numStepTargets> steps {}; // the row's pad, note, velocity
+    };
+    std::array<RawOsc, 2> rawMods {}; // the LFO's, the random's
+    chop::ms::ModRunner globalLfo, globalRandom; // audio thread
+    void routeMidi (juce::MidiBuffer&);
+    void playMultiEvent (const juce::MidiMessageMetadata&);
 
     // UI note queue into the audio thread.
     juce::AbstractFifo uiFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiNotes {};
+    juce::AbstractFifo uiMultiFifo { 256 };
+    std::array<std::pair<int, int>, 256> uiMultiNotes {};
     juce::AbstractFifo uiPadFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiPadHits {};
 
@@ -357,24 +458,26 @@ private:
     };
     std::array<Pending, 64> pending {};
 
-    // Pattern playback (audio thread state, plus the settings the UI writes).
-    void generatePattern (juce::MidiBuffer&, int numSamples, double hostBpm, double ppq, bool sync, const chop::Context&);
-    struct PatternOff { int note = -1; int64_t left = 0; };
-    std::atomic<int> patternIndex { 0 }, patternRate { 1 }, patternStep { -1 }, patternSrcCount { 0 };
-    std::atomic<bool> patternRunning { false };
-    std::atomic<float> patternGate { 0.8f };
-    std::array<std::atomic<int>, chop::kNumPads> patternSrc {};
-    std::array<PatternOff, 64> patternOffs {};
-    double patternFreeBeat = 0.0;
-    bool patternWasRunning = false;
+    // Step playback (audio thread state, plus the settings the UI writes).
+    void generateSequence (juce::MidiBuffer&, int numSamples, double hostBpm, double ppq, bool sync,
+                           const chop::Context&, const chop::ms::Mods&);
+    struct StepOff { int note = -1; int64_t left = 0; bool multi = false; };
+    std::atomic<int> sequencePreset { 0 }, sequenceRate { 1 }, sequenceStep { -1 }, sequencePadCount { 0 };
+    std::atomic<bool> sequenceRunning { false };
+    std::atomic<float> sequenceGate { 0.8f };
+    std::array<std::atomic<uint32_t>, chop::Sequence::numSteps> sequenceData {};
+    std::array<std::atomic<int>, chop::kNumPads> sequencePads {};
+    std::array<StepOff, 64> stepOffs {};
+    chop::ms::ModRunner stepLfo, stepRandom; // the instrument's, sampled for the row
+    double sequenceFreeBeat = 0.0;
+    bool sequenceWasRunning = false;
     std::array<bool, 128> held {};
 
     std::atomic<float>* rawVolume = nullptr;
     std::atomic<float>* rawOtt = nullptr;
+    std::atomic<float>*rawPan = nullptr, *rawPerNote = nullptr;
+    std::array<std::atomic<float>*, 16> rawSpread {}; // per note, see kSpreadParams
     std::atomic<float>* rawFilter = nullptr;
-    std::atomic<float>* rawVelocity = nullptr;
-    std::atomic<float>* rawAttack = nullptr;
-    std::atomic<float>* rawRelease = nullptr;
     std::atomic<float>* rawMono = nullptr;
     std::atomic<float>* rawKeys = nullptr;
     std::atomic<float>* rawQuantize = nullptr;

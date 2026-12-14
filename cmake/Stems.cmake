@@ -9,9 +9,8 @@
 #
 # Dependencies: Eigen master dd8c71e6 (2023-11, MPL2, header-only; 3.4.0 lacks Tensor APIs demucs.cpp uses) fetched at configure time.
 # Set FLAYR_CHOP_EIGEN_DIR to a local Eigen checkout to build offline.
-# macOS links Accelerate (system framework, nothing to bundle). Windows and
-# Linux use Eigen's own kernels. No OpenMP, no dylibs.
-# x86-64 (Windows, Linux, the x86_64 slice of a macOS universal build): the
+# Windows and Linux use Eigen's own kernels. No OpenMP, no dylibs.
+# x86-64 (Windows, Linux): the
 # network is compiled twice, portable and AVX2+FMA (Source/stems/EngineAvx2.cpp,
 # no global -mavx2 or /arch flag needed), and the engine is picked at run time
 # from CPUID. FLAYR_CHOP_STEMS_DISPATCH=OFF drops the AVX2 copy.
@@ -21,9 +20,8 @@ include(FetchContent)
 
 set(FLAYR_CHOP_STEMS_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 set(FLAYR_CHOP_EIGEN_DIR "" CACHE PATH "Optional local Eigen source dir (commit dd8c71e6) (skips download)")
-option(FLAYR_CHOP_STEMS_ACCELERATE "macOS: route Eigen GEMMs to Accelerate (system framework)" ON)
 option(FLAYR_CHOP_STEMS_DISPATCH "x86_64: also build an AVX2+FMA network engine, picked at run time on CPUs that support it" ON)
-option(FLAYR_CHOP_STEMS_AVX2 "x86_64 (non-Apple): compile the whole stems library with AVX2+FMA (needs a 2013+ CPU; not needed with FLAYR_CHOP_STEMS_DISPATCH)" OFF)
+option(FLAYR_CHOP_STEMS_AVX2 "x86_64: compile the whole stems library with AVX2+FMA (needs a 2013+ CPU; not needed with FLAYR_CHOP_STEMS_DISPATCH)" OFF)
 
 if(FLAYR_CHOP_EIGEN_DIR)
     set(_flayr_chop_eigen_inc "${FLAYR_CHOP_EIGEN_DIR}")
@@ -94,15 +92,9 @@ if(MSVC)
 else()
     target_compile_options(flayr_chop_stems PRIVATE -O3 -fno-math-errno -Wno-unused-parameter
         -Wno-unused-variable -Wno-sign-compare -Wno-deprecated-declarations)
-    if(FLAYR_CHOP_STEMS_AVX2 AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    if(FLAYR_CHOP_STEMS_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_compile_options(flayr_chop_stems PRIVATE -mavx2 -mfma)
     endif()
-endif()
-
-if(APPLE AND FLAYR_CHOP_STEMS_ACCELERATE)
-    # Accelerate sgemm (AMX on Apple silicon). Fine for arm64 and x86_64 slices.
-    target_compile_definitions(flayr_chop_stems PRIVATE EIGEN_USE_BLAS)
-    target_link_libraries(flayr_chop_stems PUBLIC "-framework Accelerate")
 endif()
 
 find_package(Threads REQUIRED)

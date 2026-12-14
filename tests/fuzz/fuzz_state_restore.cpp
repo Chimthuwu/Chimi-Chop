@@ -8,7 +8,7 @@
 //          wraps it in the copyXmlToBinary envelope with the right length
 //   bit 1  restore from another thread (the host-thread path that queues the state)
 //   bit 2  play the restored pads and check the output stays finite
-//   bits 3+4 (both) open the editor on the restored project and render it (macOS and Windows only:
+//   bits 3+4 (both) open the editor on the restored project and render it (Windows only:
 //          Linux CI machines have no display)
 //
 // The multisampler's element is restored too (its text sections, sample paths and loads).
@@ -282,14 +282,14 @@ extern "C" int LLVMFuzzerTestOneInput (const uint8_t* data, size_t size)
             FUZZ_ASSERT (! pad.hasCue() || (std::isfinite (pad.cue) && pad.cue >= 0.0 && pad.cue <= p->getSample()->lengthSec()),
                          "pad %d cue %f", i, pad.cue);
             FUZZ_ASSERT (std::isfinite (pad.gainDb) && std::isfinite (pad.pan) && std::isfinite (pad.keyShift) && std::isfinite (pad.stretch)
-                             && std::isfinite (pad.filter) && std::isfinite (pad.attackMs) && std::isfinite (pad.releaseMs),
+                             && std::isfinite (pad.filter) && std::isfinite (pad.env.amp.attackMs) && std::isfinite (pad.env.amp.releaseMs),
                          "pad %d has non-finite settings", i);
         }
         FUZZ_ASSERT (std::isfinite (p->getSampleBpm()) && p->getSampleBpm() > 0.0, "bpm %f", p->getSampleBpm());
         if ((flags & 4) != 0)
             FUZZ_ASSERT (playFinite (*p), "restored project plays non-finite or huge samples");
     }
-#if JUCE_MAC || JUCE_WINDOWS
+#if JUCE_WINDOWS
     if ((flags & 0x18) == 0x18)
     {
         // The editor shows the restored names, pads, tempo and key: build it and paint it once.

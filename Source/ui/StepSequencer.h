@@ -1,0 +1,60 @@
+#pragma once
+
+#include "Theme.h"
+#include "PluginProcessor.h"
+
+namespace ui
+{
+// The step row: sixteen steps that play a pad (a slice is a pad) or, when a step names no pad, a
+// MIDI note (so the multisampler can play it). The built-in rhythms fill it as presets; push a step
+// to add it or take it out, drag up and down on it for its velocity, and edit the selected step's
+// pad, note, length and velocity below. It runs in time with the host, like the patterns used to.
+class StepSequencer : public juce::Component
+{
+public:
+    explicit StepSequencer (FlayrChopProcessor&);
+    ~StepSequencer() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    void refresh();
+    void tick(); // from the editor's timer: moves the step indicator
+
+    static constexpr int minimumHeight = 122; // compact enough that the GLOBAL tab fits a 1080p screen
+
+    std::function<void()> onChanged;
+    std::function<void()> onDragOut; // the drag chip was pulled: export and start the file drag
+
+private:
+    class DragChip;
+
+    int cellAt (juce::Point<int>) const;
+    void select (int index);
+    void edit (const chop::Step&);
+    void editSelected (std::function<void (chop::Step&)>);
+    void refreshEditors();
+    void rebuildPadCombo();
+    void updatePresetBox();
+
+    FlayrChopProcessor& proc;
+    juce::TextButton runBtn { "START" };
+    juce::ComboBox preset;
+    juce::ComboBox rate;
+    juce::Slider gate { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::Label rateLabel, gateLabel, stepLabel, padCaption, noteCaption, velCaption, lenCaption;
+    juce::ComboBox padBox, noteBox, lengthBox;
+    juce::Slider velocity { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    std::unique_ptr<DragChip> chip;
+
+    std::array<juce::Rectangle<int>, chop::Sequence::numSteps> cells {};
+    juce::Rectangle<int> stepArea;
+    int selected = 0, lastStep = -2, pressed = -1;
+    bool wasPlaying = false, updating = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StepSequencer)
+};
+} // namespace ui

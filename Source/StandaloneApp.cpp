@@ -138,8 +138,11 @@ public:
     {
         PropertiesFile::Options options;
         options.applicationName = CharPointer_UTF8 (JucePlugin_Name);
+#if FLAYR_CHOP_TEST_HOOKS
+        options.filenameSuffix = ".test.settings"; // a test build leaves the real app's session alone
+#else
         options.filenameSuffix = ".settings";
-        options.osxLibrarySubFolder = "Application Support";
+#endif
        #if JUCE_LINUX || JUCE_BSD
         options.folderName = "~/.config";
        #else

@@ -9,6 +9,81 @@ using namespace chop;
 
 namespace
 {
+// What the LFOs and randoms can move, as their parameters end.
+constexpr std::array<const char*, chop::ms::numModTargets> kModTargetIds { "Volume", "Pan", "Cutoff", "Pitch", "Play", "Select", "Glide" };
+// What they can move in the step row (not part of an Osc: saved pad mods keep their own numbering).
+constexpr std::array<const char*, chop::ms::Mods::numStepTargets> kStepTargetIds { "Pad", "Note", "Velocity" };
+
+// The envelope numbers each note can spread, at random: a parameter each, "sp" + the name of the
+// one it spreads, and where it is in Shape::values().
+struct SpreadParam
+{
+    const char *id, *name;
+    int index;
+};
+constexpr std::array<SpreadParam, 16> kSpreadParams { {
+    { "spAttack", "Amp Attack", 0 }, { "spDecay", "Amp Decay", 1 }, { "spSustain", "Amp Sustain", 2 }, { "spRelease", "Amp Release", 3 },
+    { "spFilterAttack", "Filter Attack", 4 }, { "spFilterDecay", "Filter Decay", 5 }, { "spFilterSustain", "Filter Sustain", 6 }, { "spFilterRelease", "Filter Release", 7 },
+    { "spPitchAttack", "Pitch Attack", 8 }, { "spPitchDecay", "Pitch Decay", 9 }, { "spPitchSustain", "Pitch Sustain", 10 }, { "spPitchRelease", "Pitch Release", 11 },
+    { "spCutoff", "Cutoff", 12 }, { "spResonance", "Resonance", 13 }, { "spFilterEnv", "Filter Env Amount", 15 }, { "spPitchEnv", "Pitch Env Amount", 16 },
+} };
+
+// A pad's own envelopes, LFO and random as text, for projects and kits: "index:value" for each of
+// their numbers that isn't the default, so that a pad near the defaults costs a few bytes.
+template <size_t N>
+juce::String numbersToString (const std::array<float, N>& v, const std::array<float, N>& d)
+{
+    juce::StringArray parts;
+    for (size_t i = 0; i < N; ++i)
+        if (v[i] != d[i])
+            parts.add (juce::String ((int) i) + ":" + juce::String (v[i])); // as short as it can be and still the same number
+    return parts.joinIntoString (" ");
+}
+template <size_t N>
+std::array<float, N> numbersFromString (const juce::String& text, std::array<float, N> v)
+{
+    juce::StringArray parts;
+    parts.addTokens (text, " ", "");
+    for (const auto& part : parts)
+        if (const int i = part.upToFirstOccurrenceOf (":", false, false).getIntValue(); part.containsChar (':') && juce::isPositiveAndBelow (i, (int) N))
+            v[(size_t) i] = part.fromFirstOccurrenceOf (":", false, false).getFloatValue();
+    return v;
+}
+juce::String envToString (const chop::ms::Shape& e) { return numbersToString (e.values(), chop::ms::Shape {}.values()); }
+chop::ms::Shape envFromString (const juce::String& text) { return chop::ms::Shape::fromValues (numbersFromString (text, chop::ms::Shape {}.values())); }
+chop::ms::Mods modsFromString (const juce::String& text) { return chop::ms::Mods::fromValues (numbersFromString (text, chop::ms::Mods {}.values())); }
+
+// The step row as text: a step is "pad,note,velocity,length", a space between steps. A whole step
+// goes in one property and stays one number, so damage is a step at a time.
+juce::String sequenceToString (const chop::Sequence& s)
+{
+    juce::StringArray parts;
+    for (const auto& st : s.steps)
+        parts.add (juce::String ((int) st.pad) + "," + juce::String ((int) st.note) + "," + juce::String ((int) st.velocity)
+                   + "," + juce::String ((int) st.length));
+    return parts.joinIntoString (" ");
+}
+chop::Sequence sequenceFromString (const juce::String& text)
+{
+    chop::Sequence s;
+    juce::StringArray parts;
+    parts.addTokens (text, " ", "");
+    for (int i = 0; i < chop::Sequence::numSteps && i < parts.size(); ++i)
+    {
+        juce::StringArray f;
+        f.addTokens (parts[i], ",", "");
+        if (f.size() != 4)
+            continue;
+        chop::Step st;
+        st.pad = (int8_t) juce::jlimit (-1, 127, f[0].getIntValue());
+        st.note = (int8_t) juce::jlimit (-1, 127, f[1].getIntValue());
+        st.velocity = (uint8_t) juce::jlimit (0, 127, f[2].getIntValue());
+        st.length = (uint8_t) juce::jlimit (1, chop::Step::maxLength, f[3].getIntValue());
+        s.steps[(size_t) i] = st;
+    }
+    return s;
+}
+
 const juce::StringArray kTempoModes { "Original", "Host Sync", "Manual" };
 const juce::StringArray kQuantize { "Off", "1/32", "1/16", "1/8", "1/4", "1/2", "1 Bar" };
 const double kQuantizeBeats[] = { 0.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0 };
@@ -74,8 +149,8 @@ Pad sanitise (Pad p, double lengthSec)
     p.keyShift = clampF (p.keyShift, -Pad::maxKeyShift, Pad::maxKeyShift, 0.0f);
     p.stretch = clampF (p.stretch, -75.0f, 300.0f, 0.0f);
     p.filter = clampF (p.filter, -1.0f, 1.0f, 0.0f);
-    p.attackMs = clampF (p.attackMs, 0.0f, 2000.0f, 1.0f);
-    p.releaseMs = clampF (p.releaseMs, 1.0f, 4000.0f, 40.0f);
+    p.env = chop::ms::Shape::fromValues (p.env.values());
+    p.mods = chop::ms::Mods::fromValues (p.mods.values());
     p.mode = (PadMode) juce::jlimit (0, 2, (int) p.mode);
     p.choke = juce::jlimit (0, 8, p.choke);
     p.fx.sanitise();
@@ -131,13 +206,41 @@ FlayrChopProcessor::FlayrChopProcessor()
 
     rawVolume = apvts.getRawParameterValue ("volume");
     rawOtt = apvts.getRawParameterValue ("ott");
+    rawPan = apvts.getRawParameterValue ("pan");
+    for (size_t i = 0; i < kSpreadParams.size(); ++i)
+        rawSpread[i] = apvts.getRawParameterValue (kSpreadParams[i].id);
+    rawPerNote = apvts.getRawParameterValue ("rndPerNote");
     rawFilter = apvts.getRawParameterValue ("filter");
-    rawVelocity = apvts.getRawParameterValue ("velocity");
-    rawAttack = apvts.getRawParameterValue ("attack");
-    rawRelease = apvts.getRawParameterValue ("release");
     rawMono = apvts.getRawParameterValue ("mono");
     rawKeys = apvts.getRawParameterValue ("keys");
     rawQuantize = apvts.getRawParameterValue ("quantize");
+    rawMultiGain = apvts.getRawParameterValue ("msGain");
+    rawMultiSelect = apvts.getRawParameterValue ("msSelect");
+    rawMultiPlay = apvts.getRawParameterValue ("msPlay");
+    rawMultiVelocity = apvts.getRawParameterValue ("msVelocity");
+    for (size_t o = 0; o < 2; ++o)
+    {
+        const juce::String prefix (o == 0 ? "lfo" : "rnd");
+        auto& r = rawMods[o];
+        r.wave = apvts.getRawParameterValue ("lfoWave");
+        r.rate = apvts.getRawParameterValue (prefix + "Rate");
+        r.sync = apvts.getRawParameterValue (prefix + "Sync");
+        r.division = apvts.getRawParameterValue (prefix + "Div");
+        r.smooth = apvts.getRawParameterValue ("rndSmooth");
+        for (size_t t = 0; t < kModTargetIds.size(); ++t)
+            r.to[t] = apvts.getRawParameterValue (prefix + kModTargetIds[t]);
+        for (size_t t = 0; t < kStepTargetIds.size(); ++t)
+            r.steps[t] = apvts.getRawParameterValue (prefix + kStepTargetIds[t]);
+    }
+    rawMultiMono = apvts.getRawParameterValue ("msMono");
+    rawMultiGlide = apvts.getRawParameterValue ("msGlide");
+    rawMultiBend = apvts.getRawParameterValue ("msBend");
+    rawMultiLive = apvts.getRawParameterValue ("msLiveSelect");
+    for (size_t i = 0; i < rawMultiShape.size(); ++i)
+        rawMultiShape[i] = apvts.getRawParameterValue (kMultiShapeIds[i]);
+    rawMultiPitch = apvts.getRawParameterValue ("msPitch");
+    rawMultiAttack = apvts.getRawParameterValue ("msAttack");
+    rawMultiRelease = apvts.getRawParameterValue ("msRelease");
     for (int s = 0; s < kMaxStems; ++s)
     {
         rawStemLevel[(size_t) s] = apvts.getRawParameterValue (stemLevelId (s));
@@ -151,6 +254,26 @@ FlayrChopProcessor::FlayrChopProcessor()
     // Local UI tests only (never in release builds): load a track at start-up.
     if (const auto* path = std::getenv ("FLAYR_CHOP_AUTOLOAD"))
         loadFile (juce::File (juce::String::fromUTF8 (path)));
+    // Or a folder into the multisampler, which has no editor yet: one file plays across the keyboard,
+    // from C3 (60); several get a key each, from C2 (48) up.
+    // Later, because the standalone app restores its last session right after this.
+    juce::MessageManager::callAsync ([this, alive = std::weak_ptr<int> (lifetime)] {
+        const auto* path = std::getenv ("FLAYR_CHOP_AUTOLOAD_MULTI");
+        if (path == nullptr || alive.expired())
+            return;
+        auto files = juce::File (juce::String::fromUTF8 (path)).findChildFiles (juce::File::findFiles, false);
+        files.sort();
+        const auto assets = multisampler.importFiles (files).assets;
+        for (int i = 0; i < (int) assets.size() && 48 + i < 128; ++i)
+        {
+            chop::ms::Zone z;
+            z.asset = assets[(size_t) i];
+            if (assets.size() > 1)
+                z.key.lo = z.key.hi = z.root = 48 + i;
+            multisampler.addZone (z);
+        }
+        multisampler.setEngine (chop::ms::Engine::Multisampler);
+    });
 #endif
 }
 
@@ -180,19 +303,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
                                                         NormalisableRange<float> (-48.0f, 12.0f, 0.1f, 2.0f), 0.0f,
                                                         AudioParameterFloatAttributes().withLabel ("dB")));
     // One-knob OTT-style multiband compression on the output; 0 % is off.
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "pan", 3 }, "Pan", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pct));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "ott", 1 }, "OTT",
                                                         NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "filter", 1 }, "Filter",
                                                         NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f, pct));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "velocity", 1 }, "Velocity Sensitivity",
-                                                        NormalisableRange<float> (0.0f, 100.0f, 0.1f), 30.0f, pct));
-    // Global envelope offsets, added to every pad's own attack / release (0 = pads play as set).
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "attack", 1 }, "Global Attack",
-                                                        NormalisableRange<float> (0.0f, 1000.0f, 0.1f, 0.4f), 0.0f,
-                                                        AudioParameterFloatAttributes().withLabel ("ms")));
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "release", 1 }, "Global Release",
-                                                        NormalisableRange<float> (0.0f, 2000.0f, 0.1f, 0.4f), 0.0f,
-                                                        AudioParameterFloatAttributes().withLabel ("ms")));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "mono", 1 }, "Mono", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "keys", 1 }, "Keys Mode", false));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "quantize", 1 }, "Quantize", kQuantize, 0));
@@ -205,6 +320,72 @@ juce::AudioProcessorValueTreeState::ParameterLayout FlayrChopProcessor::createLa
         p.push_back (std::make_unique<AudioParameterBool> (ParameterID { stemMuteId (s), 1 }, n + " Mute", false));
         p.push_back (std::make_unique<AudioParameterBool> (ParameterID { stemSoloId (s), 1 }, n + " Solo", false));
     }
+
+    // The multisampler's own. Version hint 2: Audio Unit hosts keep the order of the ones above.
+    const auto ms = AudioParameterFloatAttributes().withLabel ("ms");
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msGain", 2 }, "Multi Volume", NormalisableRange<float> (-48.0f, 12.0f, 0.1f, 2.0f), 0.0f,
+                                                        AudioParameterFloatAttributes().withLabel ("dB")));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msSelect", 2 }, "Multi Select", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msPitch", 2 }, "Multi Pitch", NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+                                                        AudioParameterFloatAttributes().withLabel ("st")));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msAttack", 2 }, "Amp Attack", NormalisableRange<float> (1.0f, 2000.0f, 0.1f, 0.4f), 1.0f, ms));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msRelease", 2 }, "Amp Release", NormalisableRange<float> (1.0f, 4000.0f, 0.1f, 0.4f), 50.0f, ms));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "msPlay", 2 }, "Multi Play Start", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+
+    // Its envelopes and filter, in the order of kMultiShapeIds.
+    const auto semitones = AudioParameterFloatAttributes().withLabel ("st");
+    auto add = [&p] (const char* id, const char* name, NormalisableRange<float> range, float value, const AudioParameterFloatAttributes& a) {
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 2 }, name, range, value, a));
+    };
+    const NormalisableRange<float> times (0.0f, 4000.0f, 0.1f, 0.35f), percent (0.0f, 100.0f, 0.1f);
+    add ("msDecay", "Amp Decay", times, 300.0f, ms);
+    add ("msSustain", "Amp Sustain", percent, 100.0f, pct);
+    add ("msCutoff", "Filter Cutoff", NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.25f), 20000.0f, AudioParameterFloatAttributes().withLabel ("Hz"));
+    add ("msResonance", "Filter Resonance", percent, 0.0f, pct);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msHighPass", 2 }, "Filter High Pass", false));
+    add ("msFilterEnv", "Filter Env Amount", NormalisableRange<float> (-96.0f, 96.0f, 0.1f), 0.0f, semitones);
+    add ("msFilterAttack", "Filter Attack", times, 0.0f, ms);
+    add ("msFilterDecay", "Filter Decay", times, 300.0f, ms);
+    add ("msFilterSustain", "Filter Sustain", percent, 0.0f, pct);
+    add ("msFilterRelease", "Filter Release", times, 50.0f, ms);
+    add ("msPitchEnv", "Pitch Env Amount", NormalisableRange<float> (-48.0f, 48.0f, 0.1f), 0.0f, semitones);
+    add ("msPitchAttack", "Pitch Attack", times, 0.0f, ms);
+    add ("msPitchDecay", "Pitch Decay", times, 100.0f, ms);
+    add ("msPitchSustain", "Pitch Sustain", percent, 0.0f, pct);
+    add ("msPitchRelease", "Pitch Release", times, 50.0f, ms);
+    add ("msVelocity", "Velocity Sensitivity", percent, 50.0f, pct); // every voice's
+
+    // How far each envelope number differs from one note to the next.
+    for (const auto& sp : kSpreadParams)
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { sp.id, 3 }, juce::String ("Per Note ") + sp.name, NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+
+    // The instrument's LFO and random, and how far each moves what.
+    {
+        const NormalisableRange<float> rate (0.01f, 40.0f, 0.01f, 0.3f), depth (-100.0f, 100.0f, 0.1f);
+        const juce::StringArray divisions { "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32" };
+        const auto hz = AudioParameterFloatAttributes().withLabel ("Hz");
+        for (const auto* prefix : { "lfo", "rnd" })
+        {
+            const juce::String id (prefix), name (juce::String (prefix) == "lfo" ? "LFO" : "Random");
+            if (id == "lfo")
+                p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "lfoWave", 3 }, "LFO Wave", juce::StringArray { "Sine", "Triangle", "Saw", "Square" }, 0));
+            p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + "Rate", 3 }, name + " Rate", rate, id == "lfo" ? 2.0f : 4.0f, hz));
+            p.push_back (std::make_unique<AudioParameterBool> (ParameterID { id + "Sync", 3 }, name + " Sync", false));
+            p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { id + "Div", 3 }, name + " Note", divisions, 4));
+            if (id == "rnd")
+                p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "rndPerNote", 3 }, "Random Per Note", false));
+            if (id == "rnd")
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "rndSmooth", 3 }, "Random Smooth", NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f, pct));
+            for (const auto* target : kModTargetIds)
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + target, 3 }, name + " to " + juce::String (target), depth, 0.0f, pct));
+            for (const auto* target : kStepTargetIds)
+                p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id + target, 3 }, name + " to Step " + juce::String (target), depth, 0.0f, pct));
+        }
+    }
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msMono", 2 }, "Multi Mono", false));
+    add ("msGlide", "Multi Glide", NormalisableRange<float> (0.0f, 2000.0f, 0.1f, 0.4f), 0.0f, ms);
+    add ("msBend", "Multi Bend Range", NormalisableRange<float> (0.0f, 24.0f, 1.0f), 2.0f, semitones);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "msLiveSelect", 2 }, "Multi Live Select", false));
     return { p.begin(), p.end() };
 }
 
@@ -232,6 +413,8 @@ void FlayrChopProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (auto& p : pending)
         p = Pending {};
     held.fill (false);
+    multiPlayer.prepare (sampleRate);
+    multiMidi.ensureSize (4096);
 }
 
 //==============================================================================
@@ -242,10 +425,10 @@ Globals FlayrChopProcessor::readGlobals() const
     Globals g;
     g.gain = juce::Decibels::decibelsToGain (finiteOr (rawVolume->load(), 0.0f), -47.9f);
     g.filter = juce::jlimit (-1.0f, 1.0f, finiteOr (rawFilter->load(), 0.0f) / 100.0f);
-    g.velocity = juce::jlimit (0.0f, 1.0f, finiteOr (rawVelocity->load(), 30.0f) / 100.0f);
-    g.attackMs = juce::jlimit (0.0f, 1000.0f, finiteOr (rawAttack->load(), 0.0f));
+    const auto controls = readMultiControls(); // one instrument: the envelopes and velocity are every voice's
+    g.velocity = controls.velocity;
+    g.shape = controls.shape;
     g.ott = juce::jlimit (0.0f, 1.0f, finiteOr (rawOtt->load(), 0.0f) * 0.01f);
-    g.releaseMs = juce::jlimit (0.0f, 2000.0f, finiteOr (rawRelease->load(), 0.0f));
     g.mono = rawMono->load() > 0.5f;
     g.keysMode = rawKeys->load() > 0.5f;
     g.keysPad = keysPadAudio.load (std::memory_order_relaxed);
@@ -264,31 +447,72 @@ Globals FlayrChopProcessor::readGlobals() const
 }
 
 //==============================================================================
-// Patterns
+// The step row
 
-void FlayrChopProcessor::setPattern (int index)
+void FlayrChopProcessor::setSequence (const chop::Sequence& s)
 {
-    patternIndex.store (juce::jlimit (0, (int) chop::builtInPatterns().size() - 1, index));
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        sequenceData[i].store (chop::Sequence::pack (s.steps[i]), std::memory_order_relaxed);
+    sequencePreset.store (-1);
 }
 
-void FlayrChopProcessor::setPatternRunning (bool shouldRun)
+chop::Sequence FlayrChopProcessor::getSequence() const
+{
+    chop::Sequence s;
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        s.steps[i] = chop::Sequence::unpack (sequenceData[i].load (std::memory_order_relaxed));
+    return s;
+}
+
+void FlayrChopProcessor::setStep (int index, const chop::Step& step)
+{
+    if (! juce::isPositiveAndBelow (index, chop::Sequence::numSteps))
+        return;
+    sequenceData[(size_t) index].store (chop::Sequence::pack (step), std::memory_order_relaxed);
+    sequencePreset.store (-1);
+}
+
+chop::Step FlayrChopProcessor::getStep (int index) const
+{
+    if (! juce::isPositiveAndBelow (index, chop::Sequence::numSteps))
+        return {};
+    return chop::Sequence::unpack (sequenceData[(size_t) index].load (std::memory_order_relaxed));
+}
+
+void FlayrChopProcessor::applySequencePreset (int index)
+{
+    if (index < 0 || index >= (int) chop::builtInPatterns().size())
+    {
+        sequencePreset.store (-1);
+        return;
+    }
+    refreshSequencePads();
+    setSequence (chop::presetSequence (index, getSequencePads()));
+    sequencePreset.store (index);
+}
+
+void FlayrChopProcessor::setSequenceRunning (bool shouldRun)
 {
     if (shouldRun)
-        refreshPatternSources();
-    patternRunning.store (shouldRun);
+    {
+        refreshSequencePads();
+        if (! getSequence().used()) // nothing programmed yet: start from the preset on show
+            applySequencePreset (juce::jmax (0, getSequencePreset()));
+    }
+    sequenceRunning.store (shouldRun);
 }
 
-void FlayrChopProcessor::setPatternRate (int index)
+void FlayrChopProcessor::setSequenceRate (int index)
 {
-    patternRate.store (juce::jlimit (0, (int) chop::patternRates().size() - 1, index));
+    sequenceRate.store (juce::jlimit (0, (int) chop::patternRates().size() - 1, index));
 }
 
-void FlayrChopProcessor::setPatternGate (float fraction)
+void FlayrChopProcessor::setSequenceGate (float fraction)
 {
-    patternGate.store (juce::jlimit (0.1f, 1.0f, fraction));
+    sequenceGate.store (juce::jlimit (0.1f, 1.0f, fraction));
 }
 
-void FlayrChopProcessor::refreshPatternSources()
+void FlayrChopProcessor::refreshSequencePads()
 {
     std::vector<int> v;
     for (int i = 0; i < kNumPads; ++i)
@@ -302,171 +526,215 @@ void FlayrChopProcessor::refreshPatternSources()
                 v.push_back (i);
     }
     for (size_t i = 0; i < v.size(); ++i)
-        patternSrc[i].store (v[i], std::memory_order_relaxed);
-    patternSrcCount.store ((int) v.size(), std::memory_order_release);
+        sequencePads[i].store (v[i], std::memory_order_relaxed);
+    sequencePadCount.store ((int) v.size(), std::memory_order_release);
 }
 
-std::vector<int> FlayrChopProcessor::getPatternSources() const
+std::vector<int> FlayrChopProcessor::getSequencePads() const
 {
     std::vector<int> v;
-    const int count = juce::jlimit (0, kNumPads, patternSrcCount.load (std::memory_order_acquire));
+    const int count = juce::jlimit (0, kNumPads, sequencePadCount.load (std::memory_order_acquire));
     for (int i = 0; i < count; ++i)
-        v.push_back (patternSrc[(size_t) i].load (std::memory_order_relaxed));
+        v.push_back (sequencePads[(size_t) i].load (std::memory_order_relaxed));
     return v;
 }
 
-void FlayrChopProcessor::generatePattern (juce::MidiBuffer& midi, int n, double hostBpmNow, double ppq, bool sync, const Context& c)
+void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double hostBpmNow, double ppq, bool sync,
+                                           const Context& c, const chop::ms::Mods& mods)
 {
-    constexpr int channel = 16; // its own channel: pattern notes never collide with played ones
-    const bool run = patternRunning.load() && ! c.g.keysMode;
+    constexpr int channel = 16; // its own channel: step notes never collide with played ones
+    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
+    const bool run = sequenceRunning.load() && ! c.g.keysMode;
     if (! run)
     {
-        if (patternWasRunning)
+        if (sequenceWasRunning)
         {
+            // Its notes went to the engine that was selected while it ran; release both.
             midi.addEvent (juce::MidiMessage::allNotesOff (channel), 0);
-            for (auto& o : patternOffs)
-                o = PatternOff {};
-            patternWasRunning = false;
-            patternStep.store (-1);
+            multiMidi.addEvent (juce::MidiMessage::allNotesOff (channel), 0);
+            for (auto& o : stepOffs)
+                o = StepOff {};
+            sequenceWasRunning = false;
+            sequenceStep.store (-1);
         }
         return;
     }
 
-    const auto& patterns = chop::builtInPatterns();
-    const auto& pat = patterns[(size_t) juce::jlimit (0, (int) patterns.size() - 1, patternIndex.load())];
-    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].stepsPerBeat;
-    const float gate = patternGate.load();
+    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].stepsPerBeat;
+    const float gate = sequenceGate.load();
     const double sr = hostRate.load() > 0.0 ? hostRate.load() : (getSampleRate() > 0.0 ? getSampleRate() : 48000.0);
     double bpmNow = hostBpmNow > 0.0 ? hostBpmNow : getTargetBpm();
     if (! (bpmNow > 0.0) || ! std::isfinite (bpmNow))
         bpmNow = 120.0;
     const double beatsPerSample = bpmNow / 60.0 / sr;
 
-    if (! patternWasRunning)
+    if (! sequenceWasRunning)
     {
-        patternFreeBeat = 0.0; // a freshly started pattern begins on its first step
-        patternWasRunning = true;
+        sequenceFreeBeat = 0.0; // a freshly started row begins on its first step
+        sequenceWasRunning = true;
     }
-    const double b0 = sync ? ppq : patternFreeBeat;
+    const double b0 = sync ? ppq : sequenceFreeBeat;
     const double b1 = b0 + n * beatsPerSample;
 
     // Note-offs that came due in this block (or move one block closer).
-    for (auto& o : patternOffs)
+    for (auto& o : stepOffs)
         if (o.note >= 0)
         {
             if (o.left < n)
             {
-                midi.addEvent (juce::MidiMessage::noteOff (channel, o.note), (int) juce::jmax<int64_t> (0, o.left));
-                o = PatternOff {};
+                auto& buf = o.multi ? multiMidi : midi;
+                buf.addEvent (juce::MidiMessage::noteOff (channel, o.note), (int) juce::jmax<int64_t> (0, o.left));
+                o = StepOff {};
             }
             else
                 o.left -= n;
         }
 
-    const int count = juce::jlimit (0, kNumPads, patternSrcCount.load (std::memory_order_acquire));
-    if (c.pads != nullptr && count > 0)
+    // What the instrument's LFO and random add to the row: which pad, which note, how loud. Sampled
+    // once a block, which is far shorter than a step, and their own runners so that moving a step
+    // never disturbs the ones shaping the sound.
+    float padAmount = 0.0f, noteAmount = 0.0f, velocityAmount = 0.0f;
+    if (mods.stepUsed())
     {
-        int64_t s = (int64_t) std::ceil (b0 * spb - 1e-9);
-        for (; (double) s / spb < b1 - 1e-12; ++s)
+        if (mods.lfo.sync && sync && bpmNow > 0.0)
+            stepLfo.setPhase (ppq / chop::ms::kSyncBeats[(size_t) mods.lfo.division], mods.lfo, false);
+        if (mods.random.sync && sync && bpmNow > 0.0)
+            stepRandom.setPhase (ppq / chop::ms::kSyncBeats[(size_t) mods.random.division], mods.random, true);
+        const float vL = stepLfo.value (mods.lfo, false), vR = stepRandom.value (mods.random, true);
+        padAmount = mods.lfoSteps[0] * vL + mods.randomSteps[0] * vR;
+        noteAmount = mods.lfoSteps[1] * vL + mods.randomSteps[1] * vR;
+        velocityAmount = mods.lfoSteps[2] * vL + mods.randomSteps[2] * vR;
+        stepLfo.advance (mods.lfo.cyclesPerSecond (bpmNow) * n / sr, mods.lfo, false);
+        stepRandom.advance (mods.random.cyclesPerSecond (bpmNow) * n / sr, mods.random, true);
+    }
+
+    const auto* padTableNow = c.pads;
+    int padCount = 0;
+    for (int p = 0; padTableNow != nullptr && p < kNumPads; ++p)
+        padCount += padTableNow->pads[(size_t) p].hasCue() ? 1 : 0;
+
+    int64_t s = (int64_t) std::ceil (b0 * spb - 1e-9);
+    for (; (double) s / spb < b1 - 1e-12; ++s)
+    {
+        const int at = juce::jlimit (0, n - 1, (int) (((double) s / spb - b0) / beatsPerSample));
+        const int stepInLoop = (int) (((s % chop::Sequence::numSteps) + chop::Sequence::numSteps) % chop::Sequence::numSteps);
+        sequenceStep.store (stepInLoop);
+        auto st = chop::Sequence::unpack (sequenceData[(size_t) stepInLoop].load (std::memory_order_relaxed));
+        if (! st.plays())
+            continue;
+
+        int pad = st.pad, note = st.note;
+        int velocity = juce::jlimit (1, 127, (int) st.velocity);
+
+        // A step that names no pad plays its note, which is what the multisampler needs.
+        if (pad >= 0 && padCount > 0 && padAmount != 0.0f)
         {
-            const int at = juce::jlimit (0, n - 1, (int) (((double) s / spb - b0) / beatsPerSample));
-            const int stepInLoop = (int) (((s % pat.steps) + pat.steps) % pat.steps);
-            const int64_t absolute = juce::jmax<int64_t> (0, s);
-            patternStep.store (stepInLoop);
-            for (int i = 0; i < pat.count; ++i)
-            {
-                const auto& e = pat.events[(size_t) i];
-                if (e.step != stepInLoop)
-                    continue;
-                const int slot = chop::eventSlot (pat, e, absolute, count);
-                const int pad = slot >= 0 ? patternSrc[(size_t) slot].load (std::memory_order_relaxed) : -1;
-                if (! juce::isPositiveAndBelow (pad, kNumPads) || ! c.pads->pads[(size_t) pad].hasCue())
-                    continue; // never let an emptied pad turn into a "drop a cue here" hit
-                const int note = c.pads->note[(size_t) pad];
-                if (! juce::isPositiveAndBelow (note, 128))
-                    continue;
-
-                for (auto& o : patternOffs)
-                    if (o.note == note)
-                        o = PatternOff {}; // a re-trigger replaces the old note's pending release
-                midi.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) juce::jlimit (1, 127, (int) e.velocity)), at);
-
-                const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (e.length * gate / spb / beatsPerSample));
-                const int64_t off = (int64_t) at + len;
-                if (off < n)
-                    midi.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
-                else
-                    for (auto& o : patternOffs)
-                        if (o.note < 0)
-                        {
-                            o = { note, off - n };
-                            break;
-                        }
-            }
+            int ordinal = 0, k = 0;
+            for (int p = 0; p < kNumPads; ++p)
+                if (padTableNow->pads[(size_t) p].hasCue())
+                {
+                    if (p == pad)
+                        ordinal = k;
+                    ++k;
+                }
+            int chosen = ordinal + (int) std::lround ((double) padAmount * padCount);
+            chosen = ((chosen % padCount) + padCount) % padCount;
+            for (int p = 0, seen = 0; p < kNumPads; ++p)
+                if (padTableNow->pads[(size_t) p].hasCue() && seen++ == chosen)
+                {
+                    pad = p;
+                    break;
+                }
         }
+        if (noteAmount != 0.0f && (pad < 0 || multi)) // a pad's note is its key: only a note is free
+            note = juce::jlimit (0, 127, note + (int) std::lround ((double) noteAmount * 12.0));
+        if (velocityAmount != 0.0f)
+            velocity = juce::jlimit (1, 127, velocity + (int) std::lround ((double) velocityAmount * 64.0));
+
+        if (pad >= 0) // a pad (a slice is a pad)
+        {
+            if (padTableNow == nullptr || pad >= kNumPads || ! padTableNow->pads[(size_t) pad].hasCue())
+                continue; // never let an emptied pad turn into a "drop a cue here" hit
+            note = padTableNow->note[(size_t) pad];
+        }
+        if (! juce::isPositiveAndBelow (note, 128))
+            continue;
+
+        auto& buf = multi ? multiMidi : midi;
+        for (auto& o : stepOffs)
+            if (o.note == note && o.multi == multi)
+                o = StepOff {}; // a re-trigger replaces the old note's pending release
+        buf.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) velocity), at);
+
+        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * gate / spb / beatsPerSample));
+        const int64_t off = (int64_t) at + len;
+        if (off < n)
+            buf.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
+        else
+            for (auto& o : stepOffs)
+                if (o.note < 0)
+                {
+                    o = { note, off - n, multi };
+                    break;
+                }
     }
     if (! sync)
-        patternFreeBeat = b1;
+        sequenceFreeBeat = b1;
 }
 
-juce::File FlayrChopProcessor::exportPatternMidi (const juce::File& folder) const
+juce::File FlayrChopProcessor::exportSequenceMidi (const juce::File& folder) const
 {
-    const auto src = getPatternSources();
-    if (src.empty())
-        return {};
-    const auto& patterns = chop::builtInPatterns();
-    const auto& pat = patterns[(size_t) juce::jlimit (0, (int) patterns.size() - 1, patternIndex.load())];
-    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].stepsPerBeat;
-    const float gate = patternGate.load();
-    const int n = (int) src.size();
+    const auto seq = getSequence();
+    const int spb = chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].stepsPerBeat;
+    const float gate = sequenceGate.load();
 
     constexpr int ppqn = 960;
     const int stepTicks = ppqn / spb;
-    const int loops = chop::seamlessLoops (pat, n);
-    const int totalSteps = pat.steps * loops;
     double bpm = hostBpm.load();
     if (! (bpm > 0.0) || ! std::isfinite (bpm))
         bpm = getTargetBpm();
     if (! (bpm > 0.0) || ! std::isfinite (bpm))
         bpm = 120.0;
 
-    juce::MidiMessageSequence seq;
-    seq.addEvent (juce::MidiMessage::textMetaEvent (3, "ChimiChop " + juce::String (pat.name)));
-    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / bpm)));
-    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
-    for (int s = 0; s < totalSteps; ++s)
-        for (int i = 0; i < pat.count; ++i)
-        {
-            const auto& e = pat.events[(size_t) i];
-            if (e.step != s % pat.steps)
-                continue;
-            const int slot = chop::eventSlot (pat, e, s, n);
-            const int note = slot >= 0 ? getPadNote (src[(size_t) slot]) : -1;
-            if (! juce::isPositiveAndBelow (note, 128))
-                continue;
-            const int on = s * stepTicks;
-            const int len = juce::jmax (1, (int) std::lround (e.length * gate * stepTicks));
-            auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) e.velocity));
-            noteOn.setTimeStamp (on);
-            auto noteOff = juce::MidiMessage::noteOff (1, note);
-            noteOff.setTimeStamp (on + len);
-            seq.addEvent (noteOn);
-            seq.addEvent (noteOff);
-        }
+    juce::MidiMessageSequence notes;
+    notes.addEvent (juce::MidiMessage::textMetaEvent (3, "ChimiChop Sequence"));
+    notes.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60000000.0 / bpm)));
+    notes.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4));
+    int count = 0;
+    for (int s = 0; s < chop::Sequence::numSteps; ++s)
+    {
+        const auto st = seq.steps[(size_t) s];
+        if (! st.plays())
+            continue;
+        const int note = st.pad >= 0 ? getPadNote (st.pad) : st.note;
+        if (! juce::isPositiveAndBelow (note, 128))
+            continue;
+        const int on = s * stepTicks;
+        const int len = juce::jmax (1, (int) std::lround (st.length * gate * stepTicks));
+        auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) st.velocity));
+        noteOn.setTimeStamp (on);
+        auto noteOff = juce::MidiMessage::noteOff (1, note);
+        noteOff.setTimeStamp (on + len);
+        notes.addEvent (noteOn);
+        notes.addEvent (noteOff);
+        ++count;
+    }
+    if (count == 0)
+        return {}; // an empty row writes nothing rather than an empty file
+
     auto end = juce::MidiMessage::endOfTrack();
-    end.setTimeStamp (totalSteps * stepTicks);
-    seq.addEvent (end);
-    seq.sort();
-    seq.updateMatchedPairs();
+    end.setTimeStamp (chop::Sequence::numSteps * stepTicks);
+    notes.addEvent (end);
+    notes.sort();
+    notes.updateMatchedPairs();
 
     juce::MidiFile file;
     file.setTicksPerQuarterNote (ppqn);
-    file.addTrack (seq);
+    file.addTrack (notes);
 
     folder.createDirectory();
     const auto target = folder.getChildFile (juce::File::createLegalFileName (
-        "ChimiChop " + juce::String (pat.name) + " (" + juce::String (n) + (n == 1 ? " pad" : " pads") + ", "
-        + juce::String (chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, patternRate.load())].name).replaceCharacter ('/', '-') + ").mid"));
+        "ChimiChop Sequence (" + juce::String (chop::patternRates()[(size_t) juce::jlimit (0, (int) chop::patternRates().size() - 1, sequenceRate.load())].name).replaceCharacter ('/', '-') + ").mid"));
     target.deleteFile();
     if (auto stream = target.createOutputStream())
         if (file.writeTo (*stream))
@@ -493,6 +761,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     // channels (or an empty block): render nothing rather than write through a channel that isn't there.
     if (buffer.getNumChannels() < 1 || n <= 0)
         return;
+    routeMidi (midi); // from here on, `midi` is the chopper's
 
     double bpm = 0.0, ppq = 0.0;
     bool playing = false, hasPpq = false;
@@ -565,6 +834,20 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                                : juce::MidiMessage::noteOff (1, uiNotes[(size_t) (scope.startIndex2 + i)].first),
                            0);
     }
+    {
+        // On a channel the host's notes rarely use, so the two don't release each other.
+        const auto scope = uiMultiFifo.read (uiMultiFifo.getNumReady());
+        auto add = [&] (int index) {
+            const auto [note, velocity] = uiMultiNotes[(size_t) index];
+            if (playingEngine == chop::ms::Engine::Multisampler)
+                multiMidi.addEvent (velocity > 0 ? juce::MidiMessage::noteOn (16, note, (juce::uint8) velocity)
+                                                 : juce::MidiMessage::noteOff (16, note), 0);
+        };
+        for (int i = 0; i < scope.blockSize1; ++i)
+            add (scope.startIndex1 + i);
+        for (int i = 0; i < scope.blockSize2; ++i)
+            add (scope.startIndex2 + i);
+    }
 
     const int numOut = buffer.getNumChannels();
     const auto* mainBus = getBus (false, 0);
@@ -584,10 +867,118 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         }
     // Mono hosts: render the stereo pair into channel 0 and a scratch tail, then sum. Chunked so a
     // host block larger than the prepared size can never overrun the scratch buffer.
-    auto renderTo = [&] (int from, int to) {
+    // The multisampler goes first in each chunk: what it plays on pads goes through their effects.
+    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
+    const auto multiControls = readMultiControls();
+    auto chopContext = c; // for the slices it plays: always as pads, whatever the chopper's KEYS says
+    chopContext.g.keysMode = false;
+    struct ChopLink final : chop::ms::Chops
+    {
+        ChopLink (chop::Sampler& s, const Context& ctx) : sampler (s), context (ctx) {}
+        int padOfNote (int note) const override { return context.pads != nullptr ? (int) context.pads->noteToPad[(size_t) note] : -1; }
+        void cut() override { sampler.cutSlices(); }
+        void choke (int group, uint64_t trigger) override { sampler.chokeSlices (group, trigger); }
+        bool padMix (int pad, chop::ms::PadMix& m) const override
+        {
+            if (context.pads == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads))
+                return false;
+            const auto& p = context.pads->pads[(size_t) pad];
+            m.gain = juce::Decibels::decibelsToGain (p.gainDb);
+            m.pan = p.pan;
+            m.speed = std::exp2 (p.keyShift / 12.0) * p.speed(); // a sample's own pitch and speed: no stretching here
+            m.filter = p.filter;
+            m.mods = p.mods;
+            m.ownShape = p.ownEnv;
+            if (p.ownEnv)
+                m.shape = p.env;
+            m.choke = p.choke;
+            return true;
+        }
+        bool play (int pad, int note, int channel, const chop::ms::SliceNote& slice) override
+        {
+            if (context.rendered == nullptr || context.rendered->length() == 0 || context.pads == nullptr || ! context.pads->pads[(size_t) pad].hasCue())
+                return false;
+            sampler.noteOn (note, 1.0f, context, channel, pad, &slice);
+            return true;
+        }
+        bool input (int pad, float*& l, float*& r) override { return sampler.padInput (pad, l, r); }
+        chop::Sampler& sampler;
+        const Context& context;
+    } chopLink (sampler, chopContext);
+    multiPlayer.begin (multisampler.snapshots(), multiControls, multi ? &chopLink : nullptr);
+    sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape,
+                              multiControls.select, multiControls.live, multiControls.bendRange);
+
+    // The instrument's LFO and random move what it does every few dozen samples.
+    const auto globalMods = readGlobalMods();
+    const bool modulating = globalMods.used();
+    const double modBpm = bpm > 0.0 ? bpm : 120.0;
+    const float basePan = juce::jlimit (-1.0f, 1.0f, (std::isfinite (rawPan->load()) ? rawPan->load() : 0.0f) / 100.0f);
+    const bool perNote = rawPerNote->load() >= 0.5f && globalMods.random.used(); // each note its own random value
+    sampler.setModulation (0.0f, basePan, modBpm, perNote ? &globalMods.random : nullptr);
+    chop::ms::ShapeSpread spread;
+    for (size_t i = 0; i < kSpreadParams.size(); ++i)
+        if (const float v = rawSpread[i]->load(); std::isfinite (v))
+            spread.amount[(size_t) kSpreadParams[i].index] = juce::jlimit (0.0f, 1.0f, v / 100.0f);
+    sampler.setSpread (spread);
+    if (! modulating)
+    {
+        auto ctl = multiControls;
+        ctl.bpm = modBpm;
+        ctl.pan = basePan;
+        ctl.spread = spread;
+        multiPlayer.setControls (ctl);
+    }
+    auto modulate = [&] (int at, int len) {
+        chop::ms::ModOut out;
+        const double rate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
+        for (int o = 0; o < 2; ++o)
+        {
+            const auto& osc = o == 0 ? globalMods.lfo : globalMods.random;
+            auto& runner = o == 0 ? globalLfo : globalRandom;
+            if (! osc.used())
+                continue;
+            const bool random = o == 1;
+            if (osc.sync && playing && hasPpq && bpm > 0.0) // on the host's beat
+                runner.setPhase ((ppq + at * bpm / 60.0 / rate) / chop::ms::kSyncBeats[(size_t) osc.division], osc, random);
+            // Per note, each voice has its own value for what moves a voice; the rest moves here.
+            out.add (osc, runner.value (osc, random), chop::ms::numModTargets, random && perNote ? chop::ms::numPadModTargets : 0);
+            runner.advance (osc.cyclesPerSecond (modBpm) * len / rate, osc, random);
+        }
+        auto ctl = multiControls;
+        ctl.gain *= out.gain;
+        ctl.pitch += out.pitchSemis;
+        ctl.play = juce::jlimit (0.0f, 1.0f, ctl.play + out.play);
+        ctl.select = juce::jlimit (0.0f, 1.0f, ctl.select + out.select);
+        ctl.glideMs = juce::jlimit (0.0f, 2000.0f, ctl.glideMs + out.glideMs);
+        ctl.cutoffSemis = out.cutoffSemis;
+        ctl.pan = juce::jlimit (-1.0f, 1.0f, basePan + out.pan);
+        ctl.bpm = modBpm;
+        ctl.randomPerNote = perNote;
+        ctl.noteRandom = globalMods.random;
+        ctl.spread = spread;
+        multiPlayer.setControls (ctl);
+        sampler.setVoiceControls ((multi ? multiControls.gain : 1.0f) * out.gain, std::exp2 (((multi ? multiControls.pitch : 0.0f) + out.pitchSemis) / 12.0),
+                                  multiControls.shape, ctl.select, multiControls.live, multiControls.bendRange);
+        sampler.setModulation (out.cutoffSemis, ctl.pan, modBpm, perNote ? &globalMods.random : nullptr);
+    };
+
+    auto renderPiece = [&] (int from, int to) {
         while (to > from)
         {
-            const int chunk = monoOut ? juce::jmin (to - from, (int) monoScratch.size()) : to - from;
+            int chunk = monoOut ? juce::jmin (to - from, (int) monoScratch.size()) : to - from;
+            const bool multiSounds = ! multiPlayer.idle();
+            auto& ml = multiScratch[0];
+            auto& mr = multiScratch[1];
+            if (multiSounds)
+            {
+                chunk = juce::jmin (chunk, (int) ml.size());
+                std::fill_n (ml.data(), chunk, 0.0f);
+                std::fill_n (mr.data(), chunk, 0.0f);
+                multiPlayer.render (ml.data(), mr.data(), chunk);
+            }
+            else
+                multiPlayer.skip (chunk);
             auto buses = busPtrs;
             for (auto& b : buses)
                 if (b.l != nullptr)
@@ -600,13 +991,34 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (monoOut)
                 for (int i = 0; i < chunk; ++i)
                     L[from + i] = 0.5f * (L[from + i] + monoScratch[(size_t) i]);
+            // The rest is added after the chopper's filter, OTT and volume, which are not for it.
+            if (multiSounds)
+                for (int i = 0; i < chunk; ++i)
+                    if (monoOut)
+                        L[from + i] += 0.5f * (ml[(size_t) i] + mr[(size_t) i]);
+                    else
+                    {
+                        L[from + i] += ml[(size_t) i];
+                        R[from + i] += mr[(size_t) i];
+                    }
             from += chunk;
         }
     };
+    auto renderTo = [&] (int from, int to) {
+        if (! modulating)
+            return renderPiece (from, to);
+        while (to > from)
+        {
+            const int piece = juce::jmin (to, from + 64);
+            modulate (from, piece - from);
+            renderPiece (from, piece);
+            from = piece;
+        }
+    };
 
-    // The running pattern adds its own notes to the host's MIDI, so everything downstream (pad
+    // The running row adds its own notes to the host's MIDI, so everything downstream (pad
     // lookup, quantize, voices) treats them like played notes.
-    generatePattern (midi, n, bpm, ppq, playing && hasPpq && bpm > 0.0, c);
+    generateSequence (midi, n, bpm, ppq, playing && hasPpq && bpm > 0.0, c, globalMods);
 
     // Events in time order: pending quantized hits and incoming MIDI.
     int cursor = 0;
@@ -683,15 +1095,36 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             auditionPad (scope.startIndex2 + i);
     }
 
+    // The multisampler's events, merged in by time. Without its engine selected only the pedal and the pitch wheel matter.
+    const auto& multiEvents = multi ? multiMidi : midi;
+    auto nextMulti = multiEvents.begin();
+    auto playMultiUntil = [&] (int until) {
+        for (; nextMulti != multiEvents.end(); ++nextMulti)
+        {
+            const auto meta = *nextMulti;
+            const int at = juce::jlimit (0, n, meta.samplePosition);
+            if (at > until)
+                return;
+            if (! multi && ! (meta.numBytes == 3 && (((meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64) || (meta.data[0] & 0xf0) == 0xe0)))
+                continue;
+            firePendingUntil (at);
+            renderTo (cursor, at);
+            cursor = at;
+            playMultiEvent (meta);
+        }
+    };
+
     for (const auto meta : midi)
     {
         const int at = juce::jlimit (0, n, meta.samplePosition);
+        playMultiUntil (at);
         firePendingUntil (at);
         renderTo (cursor, at);
         cursor = at;
         const auto msg = meta.getMessage();
 
-        // AU's legacy MIDI callback hands over raw bytes, so a note number can be up to 255.
+        // A host can hand over raw bytes, so a note number can be up to 255; ignore anything the
+        // held[] table cannot index.
         if ((msg.isNoteOn() || msg.isNoteOff()) && ! juce::isPositiveAndBelow (msg.getNoteNumber(), (int) held.size()))
             continue;
 
@@ -738,8 +1171,10 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                     p = Pending {};
         }
     }
+    playMultiUntil (n);
     firePendingUntil (n);
     renderTo (cursor, n);
+    multiPlayer.end (multisampler.snapshots());
 
     // Last line of defence for the host: never hand it NaN, inf or a blast. Anything non-finite is
     // silenced and the filter state (where it would otherwise stick) starts over.
@@ -767,7 +1202,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 idlePlayhead.store ((double) sampler.views[(size_t) fv].sourceSec.load (std::memory_order_relaxed), std::memory_order_relaxed);
 
     // What the host should render past a note-off: the longest ringing one-shot plus its release.
-    tailEstimate.store (sampler.tailSeconds(), std::memory_order_relaxed);
+    tailEstimate.store (juce::jmax (sampler.tailSeconds(), multiPlayer.tailSeconds()), std::memory_order_relaxed);
 
     // Hits still waiting move one block closer.
     for (auto& p : pending)
@@ -784,6 +1219,160 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     padRendered.setOldestInUse (padsOldest == UINT64_MAX ? 0 : padsOldest);
 
     midi.clear();
+    if (multi)
+    {
+        multiMidi.clear();
+        multiMidi.swapWith (midi); // each gets its own memory back
+    }
+}
+
+// Sends the host's notes to the selected engine. The chopper then runs on a buffer without them, so
+// nothing a note can do there (cues, learn, Follow MIDI, quantize) happens for the multisampler's.
+void FlayrChopProcessor::routeMidi (juce::MidiBuffer& midi)
+{
+    using Engine = chop::ms::Engine;
+    const auto engine = multisampler.getEngine();
+    if (engine != playingEngine)
+    {
+        // Later note-offs go to the new engine, so the old one lets go of its notes now. Pads
+        // auditioned in the editor have channels past 16 and aren't the host's.
+        playingEngine = engine;
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
+        if (engine == Engine::Chopper)
+            multiPlayer.allNotesOff();
+        else
+        {
+            for (int channel = 1; channel <= 16; ++channel)
+                sampler.allNotesOff (channel);
+            for (auto& p : pending)
+                if (p.note >= 0 && p.channel <= 16)
+                    p = Pending {};
+            held.fill (false);
+        }
+    }
+    if (engine != Engine::Multisampler)
+        return;
+    multiMidi.clear();
+    multiMidi.swapWith (midi);
+    for (const auto meta : multiMidi) // both engines follow the pedal, whichever is selected
+        if (meta.numBytes == 3 && (meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64)
+            midi.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+}
+
+chop::ms::Mods FlayrChopProcessor::readGlobalMods() const
+{
+    chop::ms::Mods m;
+    auto value = [] (const std::atomic<float>* a, float lo, float hi, float fallback) {
+        const float v = a != nullptr ? a->load (std::memory_order_relaxed) : fallback;
+        return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+    };
+    for (size_t o = 0; o < 2; ++o)
+    {
+        auto& osc = o == 0 ? m.lfo : m.random;
+        const auto& r = rawMods[o];
+        osc.wave = o == 0 ? (int) value (r.wave, 0.0f, (float) chop::ms::numWaves - 1.0f, 0.0f) : 0;
+        osc.rateHz = value (r.rate, 0.01f, 40.0f, 2.0f);
+        osc.sync = value (r.sync, 0.0f, 1.0f, 0.0f) >= 0.5f;
+        osc.division = (int) value (r.division, 0.0f, (float) chop::ms::kSyncBeats.size() - 1.0f, 4.0f);
+        osc.smooth = o == 1 ? value (r.smooth, 0.0f, 100.0f, 0.0f) / 100.0f : 0.0f;
+        for (size_t t = 0; t < osc.to.size(); ++t)
+            osc.to[t] = value (r.to[t], -100.0f, 100.0f, 0.0f) / 100.0f;
+        auto& steps = o == 0 ? m.lfoSteps : m.randomSteps;
+        for (size_t t = 0; t < steps.size(); ++t)
+            steps[t] = value (r.steps[t], -100.0f, 100.0f, 0.0f) / 100.0f;
+    }
+    return m;
+}
+
+chop::ms::Controls FlayrChopProcessor::readMultiControls() const
+{
+    auto value = [] (const std::atomic<float>* raw, float lo, float hi, float fallback) {
+        const float v = raw->load (std::memory_order_relaxed);
+        return std::isfinite (v) ? juce::jlimit (lo, hi, v) : fallback;
+    };
+    chop::ms::Controls c;
+    c.gain = juce::Decibels::decibelsToGain (value (rawMultiGain, -48.0f, 12.0f, 0.0f), -47.9f);
+    c.select = value (rawMultiSelect, 0.0f, 100.0f, 0.0f) / 100.0f;
+    c.play = value (rawMultiPlay, 0.0f, 100.0f, 0.0f) / 100.0f;
+    c.velocity = value (rawMultiVelocity, 0.0f, 100.0f, 50.0f) / 100.0f;
+    c.mono = value (rawMultiMono, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    c.glideMs = value (rawMultiGlide, 0.0f, 2000.0f, 0.0f);
+    c.bendRange = value (rawMultiBend, 0.0f, 24.0f, 2.0f);
+    c.live = value (rawMultiLive, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    c.pitch = value (rawMultiPitch, -24.0f, 24.0f, 0.0f);
+    auto& s = c.shape;
+    size_t next = 0; // in the order of kMultiShapeIds
+    auto shape = [&] (float lo, float hi, float fallback) { return value (rawMultiShape[next++], lo, hi, fallback); };
+    auto percent = [&] (float fallback) { return shape (0.0f, 100.0f, fallback) / 100.0f; };
+    s.amp.attackMs = value (rawMultiAttack, 1.0f, 2000.0f, 1.0f);
+    s.amp.releaseMs = value (rawMultiRelease, 1.0f, 4000.0f, 50.0f);
+    s.amp.decayMs = shape (0.0f, 4000.0f, 300.0f);
+    s.amp.sustain = percent (100.0f);
+    s.cutoff = shape (20.0f, 20000.0f, 20000.0f);
+    s.resonance = percent (0.0f);
+    s.highPass = shape (0.0f, 1.0f, 0.0f) >= 0.5f;
+    s.filterSemis = shape (-96.0f, 96.0f, 0.0f);
+    s.filter.attackMs = shape (0.0f, 4000.0f, 0.0f);
+    s.filter.decayMs = shape (0.0f, 4000.0f, 300.0f);
+    s.filter.sustain = percent (0.0f);
+    s.filter.releaseMs = shape (0.0f, 4000.0f, 50.0f);
+    s.pitchSemis = shape (-48.0f, 48.0f, 0.0f);
+    s.pitch.attackMs = shape (0.0f, 4000.0f, 0.0f);
+    s.pitch.decayMs = shape (0.0f, 4000.0f, 100.0f);
+    s.pitch.sustain = percent (0.0f);
+    s.pitch.releaseMs = shape (0.0f, 4000.0f, 50.0f);
+    return c;
+}
+
+void FlayrChopProcessor::playMultiEvent (const juce::MidiMessageMetadata& meta)
+{
+    if (meta.numBytes < 2 || meta.data[0] < 0x80 || meta.data[0] >= 0xf0)
+        return;
+    const int kind = meta.data[0] & 0xf0, channel = (meta.data[0] & 0x0f) + 1, a = meta.data[1], b = meta.numBytes > 2 ? meta.data[2] : 0;
+    const bool pedal = kind == 0xb0 && a == 64;
+    const auto bend = [&] (float value) {
+        multiPlayer.setBend (channel, value);
+        sampler.setBend (channel, value);
+    };
+    if (kind == 0xe0)
+    {
+        const int at = (a | b << 7) - 8192;
+        return bend ((float) at / (at < 0 ? 8192.0f : 8191.0f));
+    }
+    if (pedal)
+        multiPlayer.setPedal (channel, b >= 64);
+    else if (kind == 0x90 || kind == 0x80)
+    {
+        if (kind == 0x90 && b > 0)
+            multiPlayer.noteOn (channel, a, b);
+        else
+        {
+            multiPlayer.noteOff (channel, a);
+            sampler.noteOff (a, channel); // slices are the chopper's voices
+        }
+        if (a < 128)
+            multiKeysDown[(size_t) a].store (kind == 0x90 && b > 0, std::memory_order_relaxed);
+    }
+    else if (kind == 0xb0 && a == 120)
+    {
+        multiPlayer.allSoundOff (channel);
+        sampler.allNotesOff (channel);
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
+    }
+    else if (kind == 0xb0 && a == 121) // reset all controllers: the pedal and the pitch wheel are two
+    {
+        multiPlayer.setPedal (channel, false);
+        bend (0.0f);
+    }
+    else if (kind == 0xb0 && a == 123)
+    {
+        multiPlayer.allNotesOff (channel);
+        sampler.allNotesOff (channel);
+        for (auto& key : multiKeysDown)
+            key.store (false, std::memory_order_relaxed);
+    }
 }
 
 //==============================================================================
@@ -796,10 +1385,32 @@ void FlayrChopProcessor::triggerFromUI (int note, bool on)
         uiNotes[(size_t) scope.startIndex2] = { note, on };
 }
 
+void FlayrChopProcessor::triggerMultiFromUI (int note, int velocity)
+{
+    if (! juce::isPositiveAndBelow (note, 128))
+        return;
+    const auto scope = uiMultiFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 > 0)
+        uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { note, juce::jlimit (0, 127, velocity) };
+}
+
+bool FlayrChopProcessor::padPlaysMulti (int pad) const
+{
+    if (multisampler.getEngine() != chop::ms::Engine::Multisampler || ! juce::isPositiveAndBelow (pad, kNumPads))
+        return false;
+    const int note = getPadNote (pad);
+    for (const auto& z : multisampler.getModel().zones)
+        if (z.pad == pad || (z.pad < 0 && note >= z.key.lo && note <= z.key.hi))
+            return true;
+    return false;
+}
+
 void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)
 {
     if (! juce::isPositiveAndBelow (pad, kNumPads))
         return;
+    if (multisampler.getEngine() == chop::ms::Engine::Multisampler) // then a pad is its note
+        return triggerMultiFromUI (getPadNote (pad), on ? 100 : 0);
     const auto scope = uiPadFifo.write (1);
     if (scope.blockSize1 > 0)
         uiPadHits[(size_t) scope.startIndex1] = { pad, on };
@@ -809,17 +1420,351 @@ void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)
 
 void FlayrChopProcessor::publishPads()
 {
+    // An empty pad belongs to no track; a new slice to the track on screen.
+    for (auto& p : pads)
+        p.track = ! p.hasCue() ? -1 : p.track < 0 ? activeTrack : p.track;
     auto t = std::make_unique<PadTable>();
     t->pads = pads;
+    t->activeTrack = activeTrack;
+    t->activeSource = source != nullptr ? source->id : 0;
+    t->renderKey = publishedKeys = renderKeys();
+    publishedSource = t->activeSource;
     t->note = padNote;
     t->hasNoteMap = true;
     for (int i = 0; i < kNumPads; ++i)
         if (juce::isPositiveAndBelow (padNote[(size_t) i], 128))
             t->noteToPad[(size_t) padNote[(size_t) i]] = (int8_t) i;
-    resolveEnds (*t, sample ? sample->lengthSec() : 0.0);
+    resolveEnds (*t, [this] (int track) { return trackLength (track); });
     padTable.publish (std::move (t));
     keysPadAudio = selectedPad;
     sendChangeMessage();
+}
+
+static float keyShiftOf (const juce::AudioProcessorValueTreeState&);
+
+//==============================================================================
+// Tracks.
+FlayrChopProcessor::Track FlayrChopProcessor::parkActive()
+{
+    Track t;
+    t.id = activeTrack;
+    t.sample = std::move (sample);
+    t.source = std::move (source);
+    t.stemNames = stemNames;
+    t.bpm = sampleBpm;
+    t.firstBeat = sampleFirstBeat;
+    t.sourceRate = sourceRate;
+    t.key = sampleKey;
+    t.minor = sampleMinor;
+    t.bpmFromUser = bpmFromUser;
+    t.keyFromUser = keyFromUser;
+    t.refinedFromStems = refinedFromStems;
+    t.original = sampleOriginal;
+    t.library = sampleLibrary;
+    t.missing = missingFile;
+    sample = nullptr;
+    source = nullptr;
+    stemNames.clear();
+    numStemsAudio = 0;
+    sampleOriginal = sampleLibrary = missingFile = juce::File();
+    return t;
+}
+
+void FlayrChopProcessor::unpark (Track&& t)
+{
+    activeTrack = t.id;
+    sample = std::move (t.sample);
+    source = std::move (t.source);
+    stemNames = t.stemNames;
+    numStemsAudio = stemNames.size();
+    sampleBpm = t.bpm;
+    sampleFirstBeat = t.firstBeat;
+    sourceRate = t.sourceRate;
+    sampleKey = t.key;
+    sampleMinor = t.minor;
+    bpmFromUser = t.bpmFromUser;
+    keyFromUser = t.keyFromUser;
+    refinedFromStems = t.refinedFromStems;
+    sampleOriginal = t.original;
+    sampleLibrary = t.library;
+    missingFile = t.missing;
+}
+
+const FlayrChopProcessor::Track* FlayrChopProcessor::findParked (int id) const
+{
+    for (const auto& t : parked)
+        if (t.id == id)
+            return &t;
+    return nullptr;
+}
+
+double FlayrChopProcessor::trackLength (int id) const
+{
+    if (id == activeTrack)
+        return sample != nullptr ? sample->lengthSec() : 1.0e9;
+    const auto* t = findParked (id);
+    return t != nullptr && t->sample != nullptr ? t->sample->lengthSec() : 1.0e9; // not loaded yet: keep its times
+}
+
+const LoadedSample* FlayrChopProcessor::getTrackSample (int id) const
+{
+    if (id == activeTrack)
+        return sample.get();
+    const auto* t = findParked (id);
+    return t != nullptr ? t->sample.get() : nullptr;
+}
+
+const LoadedSample* FlayrChopProcessor::getPadSample (int pad) const
+{
+    if (! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue())
+        return sample.get();
+    return getTrackSample (pads[(size_t) pad].track);
+}
+
+bool FlayrChopProcessor::padOnScreen (int pad) const
+{
+    return juce::isPositiveAndBelow (pad, kNumPads) && (! pads[(size_t) pad].hasCue() || pads[(size_t) pad].track == activeTrack || pads[(size_t) pad].track < 0);
+}
+
+// What a pad of this track renders from, at this tempo and key: its render matches while this does.
+uint64_t FlayrChopProcessor::renderKeyOf (const Track& t) const
+{
+    if (t.source == nullptr)
+        return 0;
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h] (uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    const auto bits = [] (double d) { uint64_t u; std::memcpy (&u, &d, sizeof u); return u; };
+    mix (t.source->id);
+    mix (bits (std::round (speedFor (t.bpm) * 1.0e6)));
+    mix (bits (std::round (keyShiftOf (apvts) * 1.0e4)));
+    mix (apvts.getRawParameterValue ("stretch")->load() > 0.5f ? 1 : 2);
+    mix (apvts.getRawParameterValue ("formant")->load() > 0.5f ? 3 : 4);
+    for (const float g : readGlobals().stemGain)
+        mix (bits (std::round ((double) g * 1.0e4)));
+    return h == 0 ? 1 : h;
+}
+
+std::array<uint64_t, kNumPads> FlayrChopProcessor::renderKeys() const
+{
+    std::array<uint64_t, kNumPads> keys {};
+    // The track on screen's own key too: just after a switch its pads play from these until the main render lands.
+    Track shown;
+    shown.source = source;
+    shown.bpm = sampleBpm;
+    const auto shownKey = renderKeyOf (shown);
+    for (int i = 0; i < kNumPads; ++i)
+        if (const auto& p = pads[(size_t) i]; p.hasCue())
+        {
+            if (p.track == activeTrack || p.track < 0)
+                keys[(size_t) i] = shownKey;
+            else if (const auto* t = findParked (p.track))
+                keys[(size_t) i] = renderKeyOf (*t);
+        }
+    return keys;
+}
+
+std::vector<FlayrChopProcessor::TrackInfo> FlayrChopProcessor::getTracks() const
+{
+    std::vector<TrackInfo> out;
+    const auto nameOf = [] (const std::shared_ptr<LoadedSample>& s, const juce::File& original, const juce::File& missing) {
+        return (s != nullptr ? original : missing).getFileNameWithoutExtension();
+    };
+    if (sample != nullptr || missingFile != juce::File())
+        out.push_back ({ activeTrack, sample != nullptr ? nameOf (sample, sampleOriginal, missingFile) : missingFile.getFileNameWithoutExtension(), true,
+                         sample == nullptr && missingFile != juce::File(), sample == nullptr && missingFile == juce::File() });
+    for (const auto& t : parked)
+        out.push_back ({ t.id, nameOf (t.sample, t.original, t.missing), false, t.sample == nullptr, false });
+    for (const auto& t : pendingTracks)
+        out.push_back ({ (int) t.getProperty ("id"), juce::File (t.getProperty ("path").toString()).getFileNameWithoutExtension(), false, false, true });
+    std::sort (out.begin(), out.end(), [] (const TrackInfo& a, const TrackInfo& b) { return a.id < b.id; });
+    return out;
+}
+
+bool FlayrChopProcessor::showTrack (int id)
+{
+    if (id == activeTrack)
+        return true;
+    const auto it = std::find_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; });
+    if (it == parked.end() || busy != Busy::None || pendingPadState != nullptr)
+        return false;
+    auto next = std::move (*it);
+    parked.erase (it);
+    if (auto shown = parkActive(); shown.sample != nullptr || shown.missing != juce::File())
+        parked.push_back (std::move (shown));
+    unpark (std::move (next));
+    bool hasSlices = false;
+    for (const auto& p : pads)
+        hasSlices = hasSlices || (p.hasCue() && p.track == activeTrack);
+    if (! hasSlices && sample != nullptr)
+    {
+        publishPads(); // its pads' track first: the new chops are the one on screen's
+        chopOntoEmptyBank();
+    }
+    else if (selection.count() <= 1 && (! pads[(size_t) selectedPad].hasCue() || pads[(size_t) selectedPad].track != activeTrack))
+        for (int i = 0; i < kNumPads; ++i) // its first slice selected, and its bank shown
+            if (pads[(size_t) i].hasCue() && pads[(size_t) i].track == activeTrack)
+            {
+                selectedPad = i;
+                bank = i / kPadsPerBank;
+                selection.reset();
+                selection.set ((size_t) i);
+                break;
+            }
+    stop();
+    setPlayhead (0.0);
+    padClipboard.clear();
+    status = {};
+    if (source != nullptr)
+        renderer.request (currentRenderSettings());
+    publishPads();
+    return true;
+}
+
+void FlayrChopProcessor::removeTrack (int id)
+{
+    if (busy != Busy::None || pendingPadState != nullptr)
+        return;
+    clearHistory(); // the steps before would bring back slices of audio that is gone
+    for (auto& p : pads)
+        if (p.hasCue() && p.track == id)
+            p = Pad {};
+    if (id == activeTrack)
+    {
+        parkActive();
+        if (! parked.empty())
+        {
+            auto next = std::move (parked.front());
+            parked.erase (parked.begin());
+            unpark (std::move (next));
+        }
+        stop();
+        setPlayhead (0.0);
+        if (source != nullptr)
+            renderer.request (currentRenderSettings());
+    }
+    else
+        parked.erase (std::remove_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; }), parked.end());
+    publishPads();
+}
+
+juce::ValueTree FlayrChopProcessor::trackState (const Track& t) const
+{
+    juce::ValueTree s ("Track");
+    s.setProperty ("id", t.id, nullptr);
+    s.setProperty ("path", (t.sample != nullptr ? t.original : t.missing).getFullPathName(), nullptr);
+    if (t.sample != nullptr && t.library != juce::File())
+        s.setProperty ("libraryPath", t.library.getFullPathName(), nullptr);
+    s.setProperty ("bpm", t.bpm, nullptr);
+    s.setProperty ("firstBeat", t.firstBeat, nullptr);
+    s.setProperty ("key", t.key, nullptr);
+    s.setProperty ("minor", t.minor, nullptr);
+    s.setProperty ("bpmFromUser", t.bpmFromUser, nullptr);
+    s.setProperty ("keyFromUser", t.keyFromUser, nullptr);
+    return s;
+}
+
+// A project or a kit: its track on screen keeps the id it had, the others load after it.
+void FlayrChopProcessor::restoreTracks (const juce::ValueTree& s)
+{
+    parked.clear();
+    pendingTracks.clear();
+    activeTrack = juce::jlimit (0, 1 << 20, (int) s.getProperty ("track", 0));
+    nextTrackId = activeTrack + 1;
+    std::set<int> ids { activeTrack };
+    for (const auto& t : s)
+        if (t.hasType ("Track"))
+        {
+            const int id = juce::jlimit (0, 1 << 20, (int) t.getProperty ("id", -1));
+            if (! ids.insert (id).second || t.getProperty ("path").toString().isEmpty())
+                continue;
+            auto copy = t.createCopy();
+            copy.setProperty ("id", id, nullptr);
+            pendingTracks.push_back (copy);
+            nextTrackId = juce::jmax (nextTrackId, id + 1);
+        }
+}
+
+// The saved tracks not on screen, one at a time on the worker: each a track beside the others, or a missing one.
+void FlayrChopProcessor::loadNextTrack()
+{
+    if (pendingTracks.empty() || busy != Busy::None || loadingTrack)
+        return;
+    const auto t = pendingTracks.front();
+    const auto path = remapLegacyProductPath (t.getProperty ("path").toString());
+    const auto libraryPath = remapLegacyProductPath (t.getProperty ("libraryPath").toString());
+    std::vector<juce::File> candidates;
+    if (isSafeProjectPath (path))
+        candidates.push_back (juce::File (path));
+    if (isSafeProjectPath (libraryPath))
+        if (const juce::File f (libraryPath); f.isAChildOf (sampleLibraryFolder()))
+            candidates.push_back (f);
+    const double rate = hostRate.load() > 0.0 ? hostRate.load() : 48000.0;
+    const auto generation = loadGeneration;
+    busy = Busy::Loading;
+    runJob ([this, t, candidates, path, rate, generation] {
+        auto loaded = std::make_shared<LoadedSample>();
+        bool ok = false;
+        for (const auto& f : candidates)
+        {
+            juce::String why;
+            if (loadSample (f, *loaded, why, [this] { return cancelJob.load(); }))
+            {
+                ok = true;
+                break;
+            }
+        }
+        std::vector<StereoPtr> stems;
+        juce::StringArray names;
+        SourcePtr src;
+        juce::File library;
+        if (ok)
+        {
+            library = isInLibrary (loaded->file) ? (loaded->file.isAChildOf (sampleLibraryFolder()) ? loaded->file : juce::File())
+                                                 : libraryCopyOf (loaded->file, [this] { return cancelJob.load(); });
+            loaded->cacheFile = library != juce::File() ? library : loaded->file;
+            loadCachedStems (loaded->cacheFile, loaded->original->size(), stems, names);
+            src = buildSource (*loaded, stems, rate, (uint64_t) juce::Time::currentTimeMillis() + (uint64_t) (int) t.getProperty ("id"));
+        }
+        std::lock_guard<std::mutex> lock (inboxMutex);
+        inbox.push_back ([this, t, ok, loaded, names, src, rate, library, path, generation] {
+            loadingTrack = false;
+            busy = Busy::None;
+            if (generation != loadGeneration || pendingTracks.empty() || pendingTracks.front() != t)
+                return; // another project or kit took over
+            pendingTracks.erase (pendingTracks.begin());
+            Track track;
+            track.id = (int) t.getProperty ("id");
+            const auto finiteOr = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
+            const auto& a = loaded->analysis; // a track just added has nothing saved yet
+            track.bpm = juce::jlimit (20.0, 400.0, finiteOr (t.getProperty ("bpm", ok && a.bpm > 0 ? a.bpm : 120.0), 120.0));
+            track.firstBeat = juce::jmax (0.0, finiteOr (t.getProperty ("firstBeat", ok ? a.firstBeatSec : 0.0), 0.0));
+            track.key = ((int) t.getProperty ("key", ok ? a.key : 0) % 12 + 12) % 12;
+            track.minor = t.getProperty ("minor", ok && a.minor);
+            track.bpmFromUser = t.getProperty ("bpmFromUser", false);
+            track.keyFromUser = t.getProperty ("keyFromUser", false);
+            track.original = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+            if (ok)
+            {
+                track.sample = loaded;
+                track.source = src;
+                track.stemNames = names;
+                track.sourceRate = rate;
+                track.library = library;
+            }
+            else
+                track.missing = track.original;
+            const auto shownId = track.id;
+            parked.push_back (std::move (track));
+            for (auto& p : pads) // its pads, now that its length is known
+                if (p.hasCue() && p.track == (int) t.getProperty ("id"))
+                    p = sanitise (p, trackLength (p.track));
+            publishPads();
+            if ((bool) t.getProperty ("show", false))
+                showTrack (shownId);
+            loadNextTrack();
+        });
+    });
+    loadingTrack = true; // after runJob, which ends any job before it
 }
 
 void FlayrChopProcessor::setPad (int i, const Pad& p, const juce::String& editName)
@@ -835,7 +1780,6 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
                                      const juce::String& editName)
 {
     beginEdit (editName);
-    const double length = sample ? sample->lengthSec() : 0.0;
     bool any = false;
     for (int i : which)
     {
@@ -843,7 +1787,7 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
             continue;
         auto p = pads[(size_t) i];
         edit (p);
-        pads[(size_t) i] = sanitise (p, length);
+        pads[(size_t) i] = sanitise (p, trackLength (p.track < 0 ? activeTrack : p.track));
         any = true;
     }
     if (any)
@@ -854,6 +1798,7 @@ void FlayrChopProcessor::updatePads (const std::vector<int>& which, const std::f
 FlayrChopProcessor::HistoryEntry FlayrChopProcessor::captureHistory (const juce::String& name) const
 {
     HistoryEntry e;
+    e.track = activeTrack;
     e.pads = pads;
     e.notes = padNote;
     e.bpm = sampleBpm;
@@ -891,12 +1836,15 @@ void FlayrChopProcessor::applyHistory (const HistoryEntry& e)
     const juce::ScopedValueSetter<bool> guard (restoringHistory, true);
     pads = e.pads;
     padNote = e.notes;
-    sampleBpm = e.bpm;
-    sampleFirstBeat = e.firstBeat;
-    sampleKey = e.key;
-    sampleMinor = e.minor;
-    bpmFromUser = e.bpmFromUser;
-    keyFromUser = e.keyFromUser;
+    if (e.track == activeTrack) // the tempo and key of the track on screen then
+    {
+        sampleBpm = e.bpm;
+        sampleFirstBeat = e.firstBeat;
+        sampleKey = e.key;
+        sampleMinor = e.minor;
+        bpmFromUser = e.bpmFromUser;
+        keyFromUser = e.keyFromUser;
+    }
     publishPads();
     sendChangeMessage();
 }
@@ -934,6 +1882,60 @@ void FlayrChopProcessor::clearHistory()
     undoStack.clear();
     redoStack.clear();
     lastEditName.clear();
+}
+
+bool FlayrChopProcessor::initialise()
+{
+    if (busy != Busy::None || pendingPadState != nullptr)
+    {
+        setStatus ("INIT waits for the current job to finish");
+        return false;
+    }
+
+    const auto savedTheme = theme.getSettings();
+
+    // Unload first: applying an empty project state to a used instance would leave the loaded
+    // track and its pads in place (a project restore always starts from a fresh instance).
+    stop();
+    setPlayhead (0.0);
+    (void) parkActive();
+    parked.clear();
+    pendingTracks.clear();
+    loadingTrack = false;
+    activeTrack = 0;
+    nextTrackId = 1;
+    pads = {};
+    for (int i = 0; i < kNumPads; ++i)
+        padNote[(size_t) i] = kFirstPadNote + i;
+    selection.reset();
+    selectedPad = 0;
+    selectionAnchor = 0;
+    bank = 0;
+    sampleBpm = 120.0;
+    sampleFirstBeat = 0.0;
+    sampleKey = 0;
+    sampleMinor = false;
+    bpmFromUser = keyFromUser = refinedFromStems = false;
+    sourceRate = 0.0;
+    pendingPadState.reset();
+    publishPads();
+    renderer.request (currentRenderSettings());
+
+    // Every control, the step row and the multisampler at their starting values: the state of a
+    // newly constructed processor, applied through the same path a project restore takes.
+    juce::MemoryBlock freshState;
+    {
+        FlayrChopProcessor fresh;
+        fresh.getStateInformation (freshState);
+    }
+    setStateInformation (freshState.getData(), (int) freshState.getSize());
+
+    theme.setSettings (savedTheme); // INIT resets the instrument, not the user's palette
+    setSequenceRunning (false);
+    clearHistory(); // the steps before would bring back slices of audio that is gone
+    setStatus ("Initialized — load a track to start");
+    sendChangeMessage();
+    return true;
 }
 
 //==============================================================================
@@ -991,6 +1993,9 @@ void FlayrChopProcessor::setCue (int pad, double seconds)
     if (snapUI)
         seconds = analysis::snapToTransient (sample->analysis, seconds, 0.03);
     auto p = pads[(size_t) pad];
+    if (p.track != activeTrack) // a time on the track on screen
+        p.end = -1.0;
+    p.track = -1;
     p.cue = seconds;
     if (p.end <= p.cue)
         p.end = -1.0;
@@ -1013,7 +2018,7 @@ int FlayrChopProcessor::padAtTime (double seconds) const
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto& p = t->pads[(size_t) i];
-        if (p.hasCue() && seconds >= p.cue && seconds < t->endSec[(size_t) i])
+        if (p.hasCue() && p.track == activeTrack && seconds >= p.cue && seconds < t->endSec[(size_t) i])
             if (best < 0 || p.cue > t->pads[(size_t) best].cue)
                 best = i;
     }
@@ -1084,7 +2089,9 @@ int FlayrChopProcessor::getTargetKey() const
     return (((sampleKey + shift) % 12) + 12) % 12;
 }
 
-double FlayrChopProcessor::getTargetBpm() const
+double FlayrChopProcessor::getTargetBpm() const { return targetBpmFor (sampleBpm); }
+
+double FlayrChopProcessor::targetBpmFor (double sampleBpm) const
 {
     const float modeRaw = apvts.getRawParameterValue ("tempoMode")->load();
     const int mode = std::isfinite (modeRaw) ? juce::jlimit (0, 2, (int) modeRaw) : 0;
@@ -1108,9 +2115,11 @@ double FlayrChopProcessor::getTargetBpm() const
     return sampleBpm;
 }
 
-double FlayrChopProcessor::getSpeed() const
+double FlayrChopProcessor::getSpeed() const { return speedFor (sampleBpm); }
+
+double FlayrChopProcessor::speedFor (double sampleBpm) const
 {
-    const double target = getTargetBpm();
+    const double target = targetBpmFor (sampleBpm);
     if (! (sampleBpm > 0.0) || ! std::isfinite (target) || ! (target > 0.0))
         return 1.0;
     return juce::jlimit (0.25, 4.0, target / sampleBpm);
@@ -1130,6 +2139,7 @@ RenderSettings FlayrChopProcessor::currentRenderSettings() const
 //==============================================================================
 void FlayrChopProcessor::runJob (std::function<void()> job)
 {
+    loadingTrack = false; // a saved track's load it ends is tried again (see timerCallback)
     cancelJob = true;
     worker.reset();
     cancelJob = false;
@@ -1182,7 +2192,46 @@ void FlayrChopProcessor::loadFile (const juce::File& file)
         pendingPadState->setProperty ("path", file.getFullPathName(), nullptr);
         pendingPadState->removeProperty ("libraryPath", nullptr);
     }
-    loadCandidates (file, { file }, {});
+    // Beside the others when the track on screen has slices; else in its place.
+    bool used = false;
+    for (const auto& p : pads)
+        used = used || (p.hasCue() && p.track == activeTrack);
+    const bool beside = pendingPadState == nullptr && sample != nullptr && used && (int) parked.size() + 1 < kMaxTracks;
+    loadCandidates (file, { file }, {}, beside ? LoadInto::NewTrack : LoadInto::Screen);
+}
+
+void FlayrChopProcessor::addTracks (const juce::Array<juce::File>& files)
+{
+    bool first = true;
+    for (const auto& f : files)
+    {
+        if ((int) (parked.size() + pendingTracks.size()) + 1 >= kMaxTracks)
+        {
+            setStatus ("Up to " + juce::String (kMaxTracks) + " tracks: close one first");
+            break;
+        }
+        juce::ValueTree t ("Track");
+        t.setProperty ("id", nextTrackId++, nullptr);
+        t.setProperty ("path", f.getFullPathName(), nullptr);
+        if (first)
+            t.setProperty ("show", true, nullptr); // the first one goes on screen once it's in
+        first = false;
+        pendingTracks.push_back (t);
+    }
+    sendChangeMessage();
+    loadNextTrack();
+}
+
+void FlayrChopProcessor::addTrack (const juce::File& file)
+{
+    if (sample == nullptr && missingFile == juce::File() && pendingPadState == nullptr)
+        return loadFile (file);
+    if ((int) parked.size() + 1 >= kMaxTracks)
+    {
+        setStatus ("Up to " + juce::String (kMaxTracks) + " tracks: close one first");
+        return;
+    }
+    loadCandidates (file, { file }, {}, LoadInto::NewTrack);
 }
 
 // Restoring a project: the original path first, then its library copy. Paths from the project that
@@ -1227,7 +2276,7 @@ void FlayrChopProcessor::restoreSample (const juce::String& savedPath, const juc
 }
 
 void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector<juce::File> candidates,
-                                         const juce::File& knownLibraryCopy)
+                                         const juce::File& knownLibraryCopy, LoadInto into)
 {
     const auto generation = ++loadGeneration;
     busy = Busy::Loading;
@@ -1236,7 +2285,7 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
     sendChangeMessage();
     const double rate = hostRate.load() > 0.0 ? hostRate.load() : 48000.0;
 
-    runJob ([this, original, candidates, knownLibraryCopy, rate, generation] {
+    runJob ([this, original, candidates, knownLibraryCopy, rate, generation, into] {
         auto loaded = std::make_shared<LoadedSample>();
         juce::String error;
         bool ok = false;
@@ -1257,14 +2306,15 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
         {
             const bool gone = isSafeProjectPath (original.getFullPathName()) && ! original.existsAsFile();
             std::lock_guard<std::mutex> lock (inboxMutex);
-            inbox.push_back ([this, error, original, gone, generation] {
+            inbox.push_back ([this, error, original, gone, generation, into] {
                 if (generation != loadGeneration)
                     return; // a newer load owns the model (and the pending restore) now
                 busy = Busy::None;
                 status = gone ? "Missing file: " + original.getFullPathName() : error;
-                if (sample == nullptr && error.isNotEmpty())
+                if (sample == nullptr && error.isNotEmpty() && into == LoadInto::Screen)
                     missingFile = original;
                 sendChangeMessage();
+                loadNextTrack();
             });
             return;
         }
@@ -1289,9 +2339,14 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
         const auto refined = stems.empty() ? analysis::Result {} : analyseFromStems (*loaded, stems, names);
 
         std::lock_guard<std::mutex> lock (inboxMutex);
-        inbox.push_back ([this, loaded, names, src, rate, refined, original, library, generation] {
+        inbox.push_back ([this, loaded, names, src, rate, refined, original, library, generation, into] {
             if (generation != loadGeneration)
                 return; // an older load finishing late must not consume a newer pending restore
+            if (into == LoadInto::NewTrack && (sample != nullptr || missingFile != juce::File()))
+            {
+                parked.push_back (parkActive());
+                activeTrack = nextTrackId++;
+            }
             applyLoaded (loaded, pendingPadState != nullptr);
             sampleOriginal = original;
             sampleLibrary = library;
@@ -1303,7 +2358,8 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
             busy = Busy::None;
             status = names.isEmpty() ? juce::String() : "Stems loaded from cache";
             renderer.request (currentRenderSettings());
-            sendChangeMessage();
+            publishPads();
+            loadNextTrack();
         });
     });
 }
@@ -1313,10 +2369,9 @@ void FlayrChopProcessor::loadCandidates (const juce::File& original, std::vector
 void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
 {
     const auto& a = sample->analysis;
-    const double length = sample->lengthSec();
     auto finiteOr = [] (double v, double fallback) { return std::isfinite (v) ? v : fallback; };
     sampleBpm = juce::jlimit (20.0, 400.0, finiteOr (st.getProperty ("bpm", a.bpm), 120.0));
-    sampleFirstBeat = juce::jlimit (0.0, length, finiteOr (st.getProperty ("firstBeat", a.firstBeatSec), 0.0));
+    sampleFirstBeat = juce::jlimit (0.0, sample->lengthSec(), finiteOr (st.getProperty ("firstBeat", a.firstBeatSec), 0.0));
     sampleKey = ((int) st.getProperty ("key", a.key) % 12 + 12) % 12;
     sampleMinor = st.getProperty ("minor", a.minor);
     bpmFromUser = st.getProperty ("bpmFromUser", false);
@@ -1340,16 +2395,19 @@ void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
             p.repitch = t.getProperty ("repitch", false);
             p.filter = t.getProperty ("filter", 0.0f);
             p.favorite = t.getProperty ("favorite", false);
-            p.attackMs = t.getProperty ("attack", 1.0f);
-            p.releaseMs = t.getProperty ("release", 40.0f);
+            p.mods = modsFromString (t.getProperty ("mods").toString());
+            p.ownEnv = t.hasProperty ("env");
+            if (p.ownEnv)
+                p.env = envFromString (t.getProperty ("env").toString());
             p.mode = (PadMode) (int) t.getProperty ("mode", (int) Pad {}.mode);
             p.reverse = t.getProperty ("reverse", false);
             p.choke = t.getProperty ("choke", 0);
             p.fx = chop::PadFx::fromString (t.getProperty ("fx", juce::String()).toString().toStdString());
             p.stemMask = (uint32_t) (juce::int64) t.getProperty ("stems", (juce::int64) 0xffffffff);
             note = (int) t.getProperty ("note", kFirstPadNote + i);
+            p.track = juce::jlimit (-1, 1 << 20, (int) t.getProperty ("track", -1));
         }
-        pads[(size_t) i] = sanitise (p, length);
+        pads[(size_t) i] = sanitise (p, trackLength (p.track < 0 ? activeTrack : p.track));
         // Duplicate or out-of-range notes fall back to the pad's default, and stay unique.
         if (! juce::isPositiveAndBelow (note, 128) || used[(size_t) note])
             note = kFirstPadNote + i;
@@ -1360,6 +2418,25 @@ void FlayrChopProcessor::applyPadState (const juce::ValueTree& st)
         padNote[(size_t) i] = note;
     }
     publishPads();
+}
+
+// A track's first chops: onto the first bank with nothing on it, if there is one.
+void FlayrChopProcessor::chopOntoEmptyBank()
+{
+    for (int b = 0; b < kNumBanks; ++b)
+    {
+        bool empty = true;
+        for (int i = 0; i < kPadsPerBank; ++i)
+            empty = empty && ! pads[(size_t) (b * kPadsPerBank + i)].hasCue();
+        if (! empty)
+            continue;
+        chop (analysis::ChopMode::Auto, kPadsPerBank, b * kPadsPerBank);
+        selectedPad = b * kPadsPerBank;
+        bank = b;
+        selection.reset();
+        selection.set ((size_t) selectedPad);
+        return;
+    }
 }
 
 void FlayrChopProcessor::applyLoaded (std::shared_ptr<LoadedSample> loaded, bool keepPads)
@@ -1385,10 +2462,11 @@ void FlayrChopProcessor::applyLoaded (std::shared_ptr<LoadedSample> loaded, bool
         if (! keepPads)
         {
             clearHistory(); // a new track starts a new session: the old steps no longer apply
-            pads.fill (Pad {});
-            chop (analysis::ChopMode::Auto, kPadsPerBank, 0);
-            selectedPad = 0;
-            bank = 0;
+            for (auto& p : pads) // its slices: those of the other tracks stay
+                if (p.track == activeTrack || ! p.hasCue())
+                    p = Pad {};
+            chopOntoEmptyBank();
+            publishPads();
         }
     }
 }
@@ -1510,9 +2588,6 @@ void FlayrChopProcessor::separateStems()
     auto modelPath = stems::defaultModelPath();
     if (modelPath.empty()) // no HOME / APPDATA in the host's environment: ask the OS instead
         modelPath = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-#if JUCE_MAC
-                        .getChildFile ("Application Support")
-#endif
                         .getChildFile ("ChimChops/models")
                         .getChildFile (stems::defaultModelFileName())
                         .getFullPathName()
@@ -1640,7 +2715,7 @@ void FlayrChopProcessor::separateStems()
             numStemsAudio = names.size();
             status = "Stems ready";
             renderer.request (currentRenderSettings());
-            sendChangeMessage();
+            publishPads();
         });
     });
 }
@@ -1710,6 +2785,15 @@ void FlayrChopProcessor::timerCallback()
 
     // The host changed sample rate: rebuild the source at the new rate.
     const double rate = hostRate.load();
+    for (auto& t : parked)
+        if (t.sample != nullptr && rate > 0.0 && t.source != nullptr && std::abs (t.sourceRate - rate) > 1e-6)
+        {
+            std::vector<StereoPtr> st;
+            juce::StringArray names;
+            loadCachedStems (t.sample->cacheFile, t.sample->original->size(), st, names);
+            t.source = buildSource (*t.sample, st, rate, (uint64_t) juce::Time::currentTimeMillis() + (uint64_t) t.id);
+            t.sourceRate = rate;
+        }
     if (sample != nullptr && rate > 0.0 && source != nullptr && std::abs (sourceRate - rate) > 1e-6 && busy == Busy::None)
     {
         busy = Busy::Loading;
@@ -1731,14 +2815,20 @@ void FlayrChopProcessor::timerCallback()
         });
     }
 
-    multisampler.update (rate > 0.0 ? rate : 48000.0);
+    const auto multiControls = readMultiControls();
+    multisampler.update (rate > 0.0 ? rate : 48000.0, multiControls.pitch + juce::jmax (0.0f, multiControls.shape.pitchSemis));
 
     drainCueHits();
     followMidiHit();
+    if (busy == Busy::None)
+        loadNextTrack(); // saved tracks still to load
 
-    if (source != nullptr)
+    if (renderKeys() != publishedKeys || (source != nullptr ? source->id : 0) != publishedSource)
+        publishPads(); // a new tempo, key or stems: the other tracks' pads wait for renders to match
+    if (source != nullptr || ! parked.empty())
     {
-        renderer.request (currentRenderSettings());
+        if (source != nullptr)
+            renderer.request (currentRenderSettings());
 
         // Pads with their own key shift / stretch get their own renders.
         std::vector<PadJob> jobs;
@@ -1760,9 +2850,34 @@ void FlayrChopProcessor::timerCallback()
             j.formant = formant;
             jobs.push_back (j);
         }
+        // The other tracks' pads, each from its own track.
+        const float semis = keyShiftOf (apvts);
+        const bool hq = apvts.getRawParameterValue ("stretch")->load() > 0.5f;
+        for (int i = 0; i < kNumPads; ++i)
+        {
+            const auto& p = pads[(size_t) i];
+            const auto* t = p.hasCue() && p.track != activeTrack ? findParked (p.track) : nullptr;
+            if (t == nullptr || t->source == nullptr)
+                continue;
+            PadJob j;
+            j.pad = i;
+            j.startSec = p.cue;
+            j.endSec = padEnd (i);
+            j.keyShift = p.keyShift;
+            j.stretch = p.renderStretch();
+            j.mask = p.stemMask;
+            j.stemGain = stemGains;
+            j.formant = formant;
+            j.source = t->source;
+            j.speed = speedFor (t->bpm);
+            j.semis = semis;
+            j.hqStretch = hq;
+            j.key = renderKeyOf (*t);
+            jobs.push_back (j);
+        }
         renderer.requestPads (jobs);
         keysPadAudio = selectedPad;
-        if (apvts.getRawParameterValue ("keys")->load() > 0.5f && pads[(size_t) selectedPad].hasCue())
+        if (apvts.getRawParameterValue ("keys")->load() > 0.5f && pads[(size_t) selectedPad].hasCue() && pads[(size_t) selectedPad].track == activeTrack)
         {
             KeysSettings k;
             k.pad = selectedPad;
@@ -1844,6 +2959,7 @@ void FlayrChopProcessor::setCueAtPlayhead (int pad)
         t = liveCueTime (sample->analysis, t);
     auto p = pads[(size_t) pad];
     const bool wasEmpty = ! p.hasCue();
+    p.track = -1;
     p.cue = juce::jlimit (0.0, juce::jmax (0.0, sample->lengthSec() - 0.01), t);
     p.end = -1.0;
     // Settings configured on an empty pad (level, pan, filter, ...) stay: only the cue changes.
@@ -2000,7 +3116,7 @@ void FlayrChopProcessor::nudge (const std::vector<int>& which, double seconds)
     for (int i : which)
     {
         auto& p = pads[(size_t) i];
-        if (! p.hasCue())
+        if (! p.hasCue() || p.track != activeTrack)
             continue;
         p.cue = juce::jlimit (0.0, sample->lengthSec() - 0.01, p.cue + seconds);
         if (p.end >= 0.0 && p.end <= p.cue + 0.005)
@@ -2011,7 +3127,7 @@ void FlayrChopProcessor::nudge (const std::vector<int>& which, double seconds)
 
 void FlayrChopProcessor::setEnd (int pad, double seconds)
 {
-    if (sample == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue())
+    if (sample == nullptr || ! juce::isPositiveAndBelow (pad, kNumPads) || ! pads[(size_t) pad].hasCue() || pads[(size_t) pad].track != activeTrack)
         return;
     auto p = pads[(size_t) pad];
     // Dragging the end handle onto (or before) the start removes the explicit end.
@@ -2265,6 +3381,7 @@ int renderPadOffline (const Rendered& r, const PadTable& t, const PadRenders* pr
 
     chop::Sampler sampler;
     sampler.prepare (r.sampleRate);
+    sampler.setVoiceControls (1.0f, 1.0, g.shape); // the envelopes, as heard
     chop::Context c;
     c.rendered = &r;
     c.pads = &t;
@@ -2493,11 +3610,14 @@ bool FlayrChopProcessor::loadKit (const juce::File& file, juce::String& error)
     // Same audio already loaded: just take the layout (no reload, no re-render of the source).
     if (sample != nullptr && (sampleOriginal.getFullPathName() == path || sample->file.getFullPathName() == path))
     {
+        restoreTracks (s);
         applyPadState (s);
+        loadNextTrack();
         setStatus ("Kit loaded: " + file.getFileNameWithoutExtension());
         return true;
     }
     // Different audio: reuse the project-restore path so tempo, key and pads land with the sample.
+    restoreTracks (s);
     pendingPadState = std::make_unique<juce::ValueTree> (s.createCopy());
     restoreSample (path, s.getProperty ("libraryPath").toString());
     setStatus ("Loading kit: " + file.getFileNameWithoutExtension());
@@ -2553,6 +3673,16 @@ int FlayrChopProcessor::multisamplerQuota() const
         add ((sample != nullptr ? sampleOriginal : missingFile).getFullPathName());
         add (sampleLibrary.getFullPathName());
     }
+    for (const auto& t : parked)
+    {
+        add ((t.sample != nullptr ? t.original : t.missing).getFullPathName());
+        add (t.library.getFullPathName());
+    }
+    for (const auto& t : pendingTracks)
+    {
+        add (t.getProperty ("path").toString());
+        add (t.getProperty ("libraryPath").toString());
+    }
     return juce::jlimit (0, chop::ms::kStateQuota, kMaxStateBytes - 48 * 1024 - paths);
 }
 
@@ -2599,6 +3729,11 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
     s.setProperty ("minor", sampleMinor, nullptr);
     s.setProperty ("bpmFromUser", bpmFromUser, nullptr);
     s.setProperty ("keyFromUser", keyFromUser, nullptr);
+    s.setProperty ("track", activeTrack, nullptr);
+    for (const auto& t : parked)
+        s.appendChild (trackState (t), nullptr);
+    for (const auto& t : pendingTracks)
+        s.appendChild (t.createCopy(), nullptr);
     // Every pad is saved, not only the ones with a cue: an empty pad can still carry a favourite,
     // a mode, a choke group, gain and the rest, and losing that on save was silent data loss.
     for (int i = 0; i < kNumPads; ++i)
@@ -2615,8 +3750,10 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
         t.setProperty ("repitch", p.repitch, nullptr);
         t.setProperty ("filter", p.filter, nullptr);
         t.setProperty ("favorite", p.favorite, nullptr);
-        t.setProperty ("attack", p.attackMs, nullptr);
-        t.setProperty ("release", p.releaseMs, nullptr);
+        if (p.ownEnv)
+            t.setProperty ("env", envToString (p.env), nullptr);
+        if (p.mods != chop::ms::Mods {})
+            t.setProperty ("mods", numbersToString (p.mods.values(), chop::ms::Mods {}.values()), nullptr);
         t.setProperty ("mode", (int) p.mode, nullptr);
         t.setProperty ("reverse", p.reverse, nullptr);
         t.setProperty ("choke", p.choke, nullptr);
@@ -2624,6 +3761,8 @@ juce::ValueTree FlayrChopProcessor::buildSampleState() const
             t.setProperty ("fx", juce::String (p.fx.toString()), nullptr);
         t.setProperty ("stems", (juce::int64) p.stemMask, nullptr);
         t.setProperty ("note", padNote[(size_t) i], nullptr);
+        if (p.hasCue())
+            t.setProperty ("track", p.track, nullptr);
         s.appendChild (t, nullptr);
     }
     // A restored project not applied yet (sample missing or still loading) saves as it came in.
@@ -2636,9 +3775,10 @@ juce::ValueTree FlayrChopProcessor::buildUiState() const
     ui.setProperty ("selected", selectedPad, nullptr);
     ui.setProperty ("bank", bank, nullptr);
     ui.setProperty ("chopMode", chopModeUI, nullptr);
-    ui.setProperty ("pattern", patternIndex.load(), nullptr);
-    ui.setProperty ("patternRate", patternRate.load(), nullptr);
-    ui.setProperty ("patternGate", (double) patternGate.load(), nullptr);
+    ui.setProperty ("sequence", sequenceToString (getSequence()), nullptr);
+    ui.setProperty ("sequenceRate", sequenceRate.load(), nullptr);
+    ui.setProperty ("sequenceGate", (double) sequenceGate.load(), nullptr);
+    ui.setProperty ("sequencePreset", sequencePreset.load(), nullptr);
     ui.setProperty ("chopCount", chopCountUI, nullptr);
     ui.setProperty ("snap", snapUI, nullptr);
     ui.setProperty ("followMidi", followMidiUI, nullptr);
@@ -2817,17 +3957,29 @@ juce::ValueTree FlayrChopProcessor::cleanSampleState (const juce::ValueTree& s)
         return {};
     juce::ValueTree out ("Sample");
     copyProperties (s, out, { "path", "libraryPath" }, kMaxPathChars);
-    copyProperties (s, out, { "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser" }, kMaxValueChars);
+    copyProperties (s, out, { "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser", "track" }, kMaxValueChars);
+    // The other tracks: as many as there can be, with an id each.
+    int tracks = 0;
+    for (const auto& t : s)
+        if (t.hasType ("Track") && tracks < kMaxTracks - 1)
+        {
+            juce::ValueTree track ("Track");
+            copyProperties (t, track, { "path", "libraryPath" }, kMaxPathChars);
+            copyProperties (t, track, { "id", "bpm", "firstBeat", "key", "minor", "bpmFromUser", "keyFromUser" }, kMaxValueChars);
+            out.appendChild (track, nullptr);
+            ++tracks;
+        }
     // The same lookup applyLoaded() makes: the first element whose index matches each pad.
     for (int i = 0; i < kNumPads; ++i)
         if (const auto t = s.getChildWithProperty ("index", i); t.isValid() && t.hasType ("Pad"))
         {
             juce::ValueTree pad ("Pad");
             pad.setProperty ("index", i, nullptr);
-            copyProperties (t, pad, { "cue", "end", "gain", "pan", "keyShift", "tape", "stretch", "repitch", "filter", "favorite", "attack", "release",
-                                      "mode", "reverse", "choke", "stems", "note" },
+            copyProperties (t, pad, { "cue", "end", "gain", "pan", "keyShift", "tape", "stretch", "repitch", "filter", "favorite",
+                                      "mode", "reverse", "choke", "stems", "note", "track" },
                             kMaxValueChars);
             copyProperties (t, pad, { "fx" }, 400); // a pad's whole EQ / effects strip in one string
+            copyProperties (t, pad, { "env", "mods" }, 400); // and its envelopes, LFO and random
             out.appendChild (pad, nullptr);
         }
     return out;
@@ -2882,11 +4034,26 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     chopCountUI = juce::jlimit (4, 64, (int) ui.getProperty ("chopCount", 16));
     snapUI = ui.getProperty ("snap", true);
     followMidiUI = ui.getProperty ("followMidi", true); // projects from before the option follow too
-    setPattern ((int) ui.getProperty ("pattern", 0));
-    setPatternRate ((int) ui.getProperty ("patternRate", 1));
+    const auto stepsText = ui.getProperty ("sequence").toString();
+    if (stepsText.isNotEmpty())
     {
-        const double g = (double) ui.getProperty ("patternGate", 0.8);
-        setPatternGate (std::isfinite (g) ? (float) g : 0.8f);
+        setSequence (sequenceFromString (stepsText));
+        sequencePreset.store (juce::jlimit (-1, (int) chop::builtInPatterns().size() - 1, (int) ui.getProperty ("sequencePreset", -1)));
+    }
+    else
+    {
+        // Projects from before the row: the pattern they had, on the pads they had.
+        std::vector<int> savedPads;
+        for (auto pad : root.getChildWithName ("Sample"))
+            if ((double) pad.getProperty ("cue", -1.0) >= 0.0)
+                savedPads.push_back ((int) pad.getProperty ("index", 0));
+        setSequence (chop::presetSequence ((int) ui.getProperty ("pattern", 0), savedPads));
+        sequencePreset.store (juce::jlimit (0, (int) chop::builtInPatterns().size() - 1, (int) ui.getProperty ("pattern", 0)));
+    }
+    setSequenceRate ((int) ui.getProperty ("sequenceRate", ui.getProperty ("patternRate", 1)));
+    {
+        const double g = (double) ui.getProperty ("sequenceGate", ui.getProperty ("patternGate", 0.8));
+        setSequenceGate (std::isfinite (g) ? (float) g : 0.8f);
     }
 
     // Projects saved before the appearance controls existed keep the stock palette.
@@ -2902,12 +4069,15 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
 
     const auto s = cleanSampleState (root.getChildWithName ("Sample"));
     const auto path = s.getProperty ("path").toString();
+    restoreTracks (s);
     if (s.isValid() && path.isNotEmpty())
     {
         // Kept until the sample loads, so a relink (or a save meanwhile) restores the project as it was.
         pendingPadState = std::make_unique<juce::ValueTree> (s.createCopy());
         restoreSample (path, s.getProperty ("libraryPath").toString());
     }
+    else
+        loadNextTrack();
     // Last, and it never throws: damage here can't keep the chopper from opening.
     multisampler.restoreState (root.getChildWithName (chop::ms::kStateTag));
     refreshStateSnapshot();

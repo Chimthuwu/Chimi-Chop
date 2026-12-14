@@ -7,12 +7,14 @@ namespace ui
 GlobalPanel::GlobalPanel (FlayrChopProcessor& p) : proc (p)
 {
     setupKnob (volume, "VOLUME", "volume");
+    setupKnob (pan, "PAN", "pan");
+    pan.slider.getProperties().set ("bipolar", true);
+    pan.slider.setTextValueSuffix (" %");
+    pan.slider.setTooltip ("The whole instrument, left to right. The LFO and random can move it, or with PER NOTE put every hit somewhere else.");
     setupKnob (filter, "FILTER", "filter");
     filter.slider.getProperties().set ("bipolar", true);
     filter.slider.setTooltip ("Left: low-pass. Right: high-pass.");
-    setupKnob (velocity, "VELOCITY", "velocity");
     volume.slider.setTextValueSuffix (" dB");
-    velocity.slider.setTextValueSuffix (" %");
     filter.slider.setTextValueSuffix (" %");
 
     setupKnob (ott, "OTT", "ott");
@@ -23,12 +25,6 @@ GlobalPanel::GlobalPanel (FlayrChopProcessor& p) : proc (p)
     pitch.slider.setTextValueSuffix (" st");
     pitch.slider.setTooltip ("Transpose every pad (the same control as the key target)");
     pitch.slider.getProperties().set ("bipolar", true);
-    setupKnob (attack, "ATTACK", "attack");
-    attack.slider.setTextValueSuffix (" ms");
-    attack.slider.setTooltip ("Added to every pad's attack");
-    setupKnob (release, "RELEASE", "release");
-    release.slider.setTextValueSuffix (" ms");
-    release.slider.setTooltip ("Added to every pad's release");
 
     addAndMakeVisible (monoBtn);
     monoBtn.setClickingTogglesState (true);
@@ -136,10 +132,10 @@ void GlobalPanel::resized()
     // Fixed minimums for every group; whatever is left over is shared by importance (knobs first,
     // then the auto-chop action) up to a sensible cap per group.
     constexpr int rowGap = 8;
-    // One row of seven knobs across the whole width: each knob can be as big as its column allows.
-    const int knobCol = r.getWidth() / 7;
+    // One row of five knobs: each can be as big as its column allows (the envelopes have their own page).
+    const int knobCol = juce::jmin (96, r.getWidth() / 5); // the envelopes' size, near enough
     int knobH = 100, toggleH = 32, quantH = 30, chopLabelH = 16, comboH = 30, chopBtnH = 36;
-    const int knobCap = juce::jmax (0, knobCol - 4 + 32 - knobH); // label 16 + value box 16, so the cap fits its column
+    const int knobCap = juce::jmax (0, juce::jmin (knobCol - 4 + 32, 104) - knobH); // label 16 + value box 16, so the cap fits its column
     const int minimum = knobH + toggleH + quantH + chopLabelH + comboH + chopBtnH + rowGap * 5;
     int spare = juce::jmax (0, r.getHeight() - minimum);
     auto give = [&spare] (int& value, int share, int cap) {
@@ -155,8 +151,8 @@ void GlobalPanel::resized()
     knobH += juce::jmin (spare / 2, juce::jmax (0, knobCap - (knobH - 100))); // leftovers: bigger knobs, up to what the width allows
 
     {
-        auto knobs = r.removeFromTop (knobH);
-        for (auto* k : { &volume, &filter, &velocity, &ott, &pitch, &attack, &release })
+        auto knobs = r.removeFromTop (knobH).withSizeKeepingCentre (knobCol * 5, knobH);
+        for (auto* k : { &volume, &pan, &filter, &ott, &pitch })
         {
             auto c = knobs.removeFromLeft (knobCol).reduced (2, 0);
             k->label.setBounds (c.removeFromTop (16));

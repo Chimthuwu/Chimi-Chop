@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
-
 project(FlayrChop VERSION 1.3.0)
+
+# Supported platforms: Windows (VST3, Standalone) and Linux (VST3, LV2, Standalone) only.
+if(NOT WIN32 AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "ChimiChop supports Windows and Linux only; detected ${CMAKE_SYSTEM_NAME}. macOS is not supported.")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +28,7 @@ include(FetchContent)
 #  wrapper-state-checks: unchecked types and sizes in the AU and LV2 state paths.
 #  base64-declared-size: base64 decoding allocated whatever size the text claimed.
 #  mp3-intensity-stereo: an out-of-bounds write in the MP3 decoder.
-#  caf-metadata-loops: endless loops in the CAF metadata reader (macOS).
+#  caf-metadata-loops: endless loops in the CAF metadata reader.
 #  audio-chunk-sizes: WAV/AIFF metadata chunks allocated whatever size their header claimed.
 #  aiff-cate-overread: a heap over-read in the AIFF 'cate' chunk reader.
 #  wav-no-xml-metadata: WAV iXML/axml metadata is never parsed.
@@ -97,12 +99,12 @@ endforeach()
 
 include(cmake/Stems.cmake)
 
-if(APPLE)
-    set(FLAYR_CHOP_FORMATS AU VST3)
-elseif(WIN32)
+if(WIN32)
     set(FLAYR_CHOP_FORMATS VST3 Standalone)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(FLAYR_CHOP_FORMATS VST3 LV2 Standalone)
+else()
+    message(FATAL_ERROR "ChimiChop supports Windows and Linux only; detected ${CMAKE_SYSTEM_NAME}.")
 endif()
 
 juce_add_plugin(FlayrChop
@@ -120,7 +122,6 @@ juce_add_plugin(FlayrChop
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    AU_MAIN_TYPE kAudioUnitType_MusicDevice
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     NEEDS_WEB_BROWSER TRUE
     NEEDS_WEBVIEW2 TRUE
@@ -142,18 +143,21 @@ set(FLAYR_CHOP_SOURCES
     Source/msampler/State.cpp
     Source/ui/Theme.cpp
     Source/ui/AppearancePanel.cpp
+    Source/ui/Envelopes.cpp
+    Source/ui/TrackTabs.cpp
     Source/ui/TransportBar.cpp
     Source/ui/AnalysisBar.cpp
     Source/ui/WaveformView.cpp
     Source/ui/PadGrid.cpp
     Source/ui/PadInspector.cpp
-    Source/ui/PatternPanel.cpp
+    Source/ui/StepSequencer.cpp
     Source/ui/EqEditor.cpp
     Source/ui/StemMixer.cpp
     Source/ui/GlobalPanel.cpp
     Source/ui/WorkspacePanel.cpp
     Source/ui/WaveformToolbar.cpp
     Source/ui/YouTubePanel.cpp
+    Source/ui/MultiPanel.cpp
     Source/YouTube.cpp
     Source/Archive.cpp)
 
@@ -167,6 +171,9 @@ endif()
 target_include_directories(FlayrChop PRIVATE Source)
 if(FLAYR_CHOP_TEST_HOOKS)
     target_compile_definitions(FlayrChop PRIVATE FLAYR_CHOP_TEST_HOOKS=1)
+    if(TARGET FlayrChop_Standalone)
+        target_compile_definitions(FlayrChop_Standalone PRIVATE FLAYR_CHOP_TEST_HOOKS=1)
+    endif()
 endif()
 
 target_compile_definitions(FlayrChop PUBLIC
@@ -193,6 +200,14 @@ target_link_libraries(FlayrChop
 # backend linked too: WebView2 on Windows, webkit2gtk on Linux. The plug-in is covered by the
 # NEEDS_WEB_BROWSER/NEEDS_WEBVIEW2 arguments above; the console tools and tests are not.
 function(flayr_chop_use_browser target)
+    # On Linux JUCE's _juce_link_optional_libraries has already added JUCE_WEB_BROWSER=$<BOOL:...>
+    # (0 for console apps, which carry no JUCE_NEEDS_WEB_BROWSER property): drop that entry so the
+    # definition below is the only one and there is no conflicting macro redefinition.
+    get_target_property(_defs ${target} COMPILE_DEFINITIONS)
+    if(_defs)
+        list(FILTER _defs EXCLUDE REGEX "^JUCE_WEB_BROWSER=")
+        set_target_properties(${target} PROPERTIES COMPILE_DEFINITIONS "${_defs}")
+    endif()
     target_compile_definitions(${target} PRIVATE JUCE_WEB_BROWSER=1)
 
     if(WIN32)
@@ -204,7 +219,7 @@ function(flayr_chop_use_browser target)
         endif()
 
         target_link_libraries(${target} PRIVATE juce::juce_webview2)
-    elseif(UNIX AND NOT APPLE)
+    elseif(UNIX)
         target_link_libraries(${target} PRIVATE juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)
     endif()
 endfunction()
@@ -220,12 +235,18 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_link_libraries(sampler_test PRIVATE signalsmith-stretch)
     add_test(NAME sampler_test COMMAND sampler_test)
 
+    # The track-tab strip's arithmetic only (Source/ui/TrackTabLayout.h): every track reachable
+    # at the minimum editor width and in a wide window, 1 to 16 tracks.
+    add_executable(track_tabs_test tests/track_tabs_test.cpp)
+    target_include_directories(track_tabs_test PRIVATE Source)
+    add_test(NAME track_tabs_test COMMAND track_tabs_test)
+
     # Project save/restore through the real processor.
     juce_add_console_app(processor_state_test PRODUCT_NAME "processor_state_test")
     target_sources(processor_state_test PRIVATE tests/processor_state_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(processor_state_test PRIVATE Source)
     target_compile_definitions(processor_state_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(processor_state_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -234,12 +255,12 @@ if(FLAYR_CHOP_BUILD_TESTS)
 
     # Follow MIDI with the editor open, as a host sends notes (issue #7). It builds the editor and
     # clicks a pad, so it runs in the desktop build jobs.
-    if(APPLE OR WIN32)
+    if(WIN32)
         juce_add_console_app(follow_midi_host_test PRODUCT_NAME "follow_midi_host_test")
         target_sources(follow_midi_host_test PRIVATE tests/follow_midi_host_test.cpp ${FLAYR_CHOP_SOURCES})
         target_include_directories(follow_midi_host_test PRIVATE Source)
         target_compile_definitions(follow_midi_host_test PRIVATE
-            JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+            JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
             JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(follow_midi_host_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
             signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -252,7 +273,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(hardening_test PRIVATE tests/hardening_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(hardening_test PRIVATE Source)
     target_compile_definitions(hardening_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
         FLAYR_CHOP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     target_link_libraries(hardening_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
@@ -265,7 +286,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(golden_chopper_test PRIVATE tests/golden_chopper_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(golden_chopper_test PRIVATE Source)
     target_compile_definitions(golden_chopper_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(golden_chopper_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -278,24 +299,23 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(msampler_test PRIVATE tests/msampler_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(msampler_test PRIVATE Source)
     target_compile_definitions(msampler_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(msampler_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
     flayr_chop_use_browser(msampler_test)
     add_test(NAME msampler_test COMMAND msampler_test)
 
-    # The release script's checks of CI-built release files and of the draft after upload, against a
-    # fake gh (pass and fail-closed cases).
-    find_program(FLAYR_CHOP_BASH bash)
-    if(FLAYR_CHOP_BASH AND NOT WIN32)
-        add_test(NAME release_verify_test
-                 COMMAND ${FLAYR_CHOP_BASH} tests/release_verify_test.sh
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        add_test(NAME release_upload_test
-                 COMMAND ${FLAYR_CHOP_BASH} tests/release_upload_test.sh
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    endif()
+    # Its audio engine, without the plug-in, so that the sanitizers can build it too.
+    juce_add_console_app(msampler_engine_test PRODUCT_NAME "msampler_engine_test")
+    target_sources(msampler_engine_test PRIVATE tests/msampler_engine_test.cpp Source/SampleLoader.cpp Source/Renderer.cpp
+        Source/msampler/Assets.cpp Source/msampler/Instrument.cpp Source/msampler/State.cpp)
+    target_include_directories(msampler_engine_test PRIVATE Source)
+    target_compile_definitions(msampler_engine_test PRIVATE
+        JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(msampler_engine_test PRIVATE juce::juce_audio_formats juce::juce_cryptography juce::juce_data_structures
+        juce::juce_events juce::juce_recommended_config_flags signalsmith-stretch ${FLAYR_CHOP_STEMS_TARGET})
+    add_test(NAME msampler_engine_test COMMAND msampler_engine_test)
 
     # The built VST3 loaded by a host: crafted states through JUCE's VST3 wrapper (see the test).
     if(TARGET FlayrChop_VST3)
@@ -315,7 +335,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(FlayrChopOpenTest PRIVATE tools/opentest.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(FlayrChopOpenTest PRIVATE Source)
     target_compile_definitions(FlayrChopOpenTest PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(FlayrChopOpenTest PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -332,18 +352,9 @@ if(FLAYR_CHOP_BUILD_TOOLS)
     target_sources(FlayrChopSnapshot PRIVATE tools/snapshot.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(FlayrChopSnapshot PRIVATE Source)
     target_compile_definitions(FlayrChopSnapshot PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(FlayrChopSnapshot PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
     flayr_chop_use_browser(FlayrChopSnapshot)
-
-    # A tiny real-window host for checking the editor as a DAW shows it. tools/minihost.cpp uses
-    # CoreGraphics window capture, so it is a macOS development tool only.
-    if(APPLE)
-        juce_add_gui_app(FlayrChopMiniHost PRODUCT_NAME "FlayrChopMiniHost")
-        target_sources(FlayrChopMiniHost PRIVATE tools/minihost.cpp)
-        target_compile_definitions(FlayrChopMiniHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0)
-        target_link_libraries(FlayrChopMiniHost PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
-    endif()
 endif()

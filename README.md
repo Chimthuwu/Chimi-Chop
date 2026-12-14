@@ -5,7 +5,7 @@ and key, chops it onto pads, and lets you play it in any key at any tempo. It sp
 into stems (vocals, drums, bass and more) on your own computer, and every pad can play just the
 stems you want.
 
-**AU and VST3 on macOS, VST3 on Windows, VST3 and LV2 on Linux.**
+**VST3 on Windows, VST3 and LV2 on Linux.**
 
 ![ChimiChop](docs/main.png)
 
@@ -40,8 +40,20 @@ stems you want.
 - **MIDI in.** Channel-aware note handling (the same note on two channels releases independently),
   sustain pedal (CC64), and per-channel all-notes-off. Mono and stereo output tracks both work.
   Every pad's note can be remapped: click the note in the pad inspector, then play the note you
-  want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression and pitch bend are
-  not implemented yet.
+  want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression is not
+  implemented yet, and the pitch wheel only in the multisampler.
+- **Multisampler** (in development, not in 1.3.0). Switch from **CHOPPER** to **MULTI**: your chops are
+  its first samples, on their pads' notes, still following the tempo, stems and pad effects. Drop more
+  samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
+  view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, play start, one-shot
+  and loop (with crossfade, or ping-pong) per sample, and envelopes, glide, pitch wheel and poly or
+  mono for the whole instrument. It sits above the chopper's pads: every sample goes through a pad's
+  level, pan, filter, choke group, effects and output (the **PAD** knob picks which), and its
+  envelopes are on the **GLOBAL** tab.
+- **Tracks** (in development). Load several samples and each gets a tab above the waveform: chop one,
+  switch, chop the next. Every track's pads keep playing at the project's tempo and key; clicking a
+  pad puts its track back on screen. **+** loads files or opens the multisampler's samples as tracks,
+  and projects and kits keep them all.
 - **Undo and redo.** Every edit is reversible, one step per gesture: a cue drag, a multi-pad knob
   move, an auto-chop or a whole kit load is a single **Cmd/Ctrl+Z** (**Shift+Cmd/Ctrl+Z** redoes).
 - **Kits.** **KIT ▸ Save kit** writes the pad layout (cues, levels, pitch, envelopes, stem masks,
@@ -52,7 +64,7 @@ stems you want.
 
 ## The interface
 
-One window, four contextual workspaces under the waveform. The waveform stays the centre of the
+One window, three contextual workspaces under the waveform. The waveform stays the centre of the
 instrument; the workspace below it changes with what you are doing.
 
 ![PAD workspace, Two Banks](docs/ui/after-banks-two.png)
@@ -61,17 +73,6 @@ instrument; the workspace below it changes with what you are doing.
   share it evenly, and 2x2 or All Banks lay all four out together. Any bank can be popped out into
   its own always-on-top window and brought back. Pad names, durations and keys scale with the pad.
   The inspector on the right edits the selected pads, or every selected pad at once.
-- **PATTERN.** Sixteen built-in rhythms (arpeggios: Up, Down, Up-Down, Random, 8ths, Gallop,
-  Offbeat, 3-3-2, Stutter; drum grooves: Four on Floor, Boom Bap, Half-Time, Breakbeat, Trap Hats)
-  that play your pads. Push a tile and it starts, in time with the host tempo and position
-  (free-running at the track tempo when the host is stopped). The pads it plays are the selected
-  pads (two or more), otherwise every chopped pad in the current bank, taken in order: arpeggios
-  walk through them, drum grooves read them as kick, snare, hat. Rate (1/8, 1/16, 1/32, triplets)
-  and gate are adjustable. Pull the **DRAG MIDI** chip into your DAW's piano roll or a MIDI track
-  to get the same pattern as a MIDI clip on the pads' keys (saved in `Music/ChimChops/Patterns`),
-  ready to edit.
-
-![PATTERN workspace](docs/ui/after-pattern.png)
 
 - **Pad FX.** Every pad has its own channel strip, opened from the **FX** button in the inspector
   (it shows a dot when the pad has effects set). The button swaps the level / pan / filter knobs
@@ -89,13 +90,27 @@ instrument; the workspace below it changes with what you are doing.
 
 ![Pad FX: EQ replaces the pad grid, effects replace the knobs](docs/ui/after-fx.png)
 
-- **GLOBAL.** Volume, filter, velocity and **OTT**, then **Pitch** (the same transpose as the key target),
+- **GLOBAL.** A sixteen-step row sits at the top: each step plays a pad (a slice is a pad) or, when
+  it names none, a MIDI note for the multisampler. Push a step to add it or take it out, drag up
+  and down on it for its velocity, and set the selected step's pad, note, length and velocity in
+  the row below. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
+  Stutter) fill the row as presets, and editing a step makes it **CUSTOM** from there. **START**
+  runs it in time with the host tempo and position (free-running at the track tempo when the host
+  is stopped); it plays the selected pads (two or more), otherwise every chopped pad in the current
+  bank, and slices are pads. Rate (1/8, 1/16, 1/32, triplets) and gate are adjustable. Pull the
+  **DRAG MIDI** chip into your DAW's piano roll or a MIDI track to get the row as a MIDI clip on
+  its pads' keys (saved in `Music/ChimChops/Sequences`), ready to edit.
+  Below the row: Volume, filter, velocity and **OTT**, then **Pitch** (the same transpose as the key target),
   **Attack** and **Release** (added to every pad's own envelope, 0 = as set), and the **Mono**,
   **Keys**, **Follow** and **Stretch / Repitch** toggles. Stretch / Repitch switches every slice
   between time-kept stretching and tape-style pitch in one undoable step. Quantize and Auto-Chop
   sit below, and the stem mixer fills the right-hand side as a 2 x 2 grid. **OTT** is a one-knob
   multiband upward/downward compressor on the output (three bands, high downward thresholds so it
   mostly lifts what is quiet, with the mids lifted a little less for a smile shape); 0 % is off.
+  The **ENVELOPES / LFO + RANDOM** switch shows the instrument's amp, filter and pitch envelopes,
+  or an LFO and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
+  and glide on the pads, and the PAD, NOTE and VELOCITY each step of the row plays. **PER NOTE** on
+  the random and **+/- PER NOTE** on the envelopes make every hit vary at random on its own.
 
 ![GLOBAL workspace](docs/ui/after-global.png)
 
@@ -113,18 +128,12 @@ More captures (every bank layout, a floating bank, the minimum and expanded wind
 
 ## Install
 
-Grab the latest version from **[Releases](https://github.com/Chimthuwu/ChimChops/releases/latest)**.
+Grab the latest version from **[Releases](https://github.com/Chimthuwu/Chimi-Chop/releases/latest)**.
 
 | Your computer | Download | Formats |
 |---|---|---|
-| Mac (Apple silicon or Intel, macOS 11+) | `ChimiChop-<version>-macOS.dmg` (not published for every release: the signed build needs a Mac, so check the release page) | AU + VST3 |
 | Windows 10/11 (64-bit) | `ChimiChop-<version>-Windows-Setup.exe` (installer) or `ChimiChop-<version>-Windows-Portable.zip` (VST3 + standalone app) | VST3, standalone |
 | Linux (x64) | `ChimiChop-<version>-Linux-x64.tar.gz` | VST3 + LV2 |
-
-### Mac
-1. Open the DMG.
-2. Drag **ChimiChop.component** onto **Drag AU here** and **ChimiChop.vst3** onto **Drag VST3 here**.
-3. Restart your DAW. ChimiChop is an instrument: load it on a software instrument / MIDI track.
 
 ### Windows
 Run the installer. It puts the plug-in in `C:\Program Files\Common Files\VST3`.
@@ -145,9 +154,9 @@ project doesn't separate again.
 ## Using it
 
 1. Drag a track onto the plug-in (or press **LOAD**). WAV, AIFF, FLAC and MP3 work on every
-   platform, from Finder or from your DAW's browser. Formats the operating system or the build can
-   decode load too (M4A/AAC on macOS, WMA on Windows, Ogg Vorbis where its decoder is built in);
-   the file chooser lists exactly what this machine can read.
+   platform, from your file browser or your DAW's browser. Formats the operating system or the build
+   can decode load too (WMA on Windows, Ogg Vorbis where its decoder is built in); the file chooser
+   lists exactly what this machine can read.
 2. **Create slices:** select an empty pad and use **Create Slice at Playhead**. While the track
    plays, MIDI hits on empty pads still drop cues and **SNAP** can move a late tap back to its
    transient. **AUTO-CHOP** also offers beat, bar, random, and transient-based slicing.
@@ -185,16 +194,17 @@ automatically when a project loads; drop them on the plug-in to relink.
 `Music/ChimChops/Samples` stay until you delete them, and on Windows and Linux (no clones) each one
 takes the full size of the sample. Projects store the copy's path, whose name is a SHA-256 checksum
 of the audio. Delete the folder whenever you like: projects whose original files are still in
-place just make a new copy the next time they load. Separated stems are cached per sample (macOS
-`~/Library/Application Support/ChimChops/stems`, Windows `%APPDATA%\ChimChops\stems`, Linux
-`~/.config/ChimChops/stems`) and can be deleted the same way: stems are separated again when needed.
-The stem model is in `ChimChops/models` (macOS `~/Library/Application Support`, Windows `%APPDATA%`,
+place just make a new copy the next time they load. Separated stems are cached per sample (Windows
+`%APPDATA%\ChimChops\stems`, Linux `~/.config/ChimChops/stems`) and can be deleted the same way:
+stems are separated again when needed. The stem model is in `ChimChops/models` (Windows `%APPDATA%`,
 Linux `~/.local/share` or `$XDG_DATA_HOME`).
 
 ## Building from source
 
 Needs CMake 3.24+ and a C++17 compiler. JUCE, Signalsmith Stretch and Eigen are downloaded at
-configure time.
+configure time. Windows (VST3 and standalone) and Linux (VST3, LV2 and standalone) are the
+supported platforms; configuring anywhere else stops with an error. The Linux release tarball
+contains the VST3 and LV2 only, as in the install table above.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

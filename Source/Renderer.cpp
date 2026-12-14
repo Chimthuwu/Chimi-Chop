@@ -344,7 +344,9 @@ void Renderer::work (const std::optional<RenderSettings>& main, const std::optio
             startTicket = mainTicket;
             if (cur != nullptr && cur->gen != donePadsForGen)
             {
-                donePads.fill (std::nullopt); // a new main render invalidates every pad render
+                for (auto& d : donePads) // a new main render invalidates every pad render made from it
+                    if (d && d->source == nullptr)
+                        d.reset();
                 donePadsForGen = cur->gen;
             }
             for (const auto& j : wantedPads)
@@ -356,10 +358,10 @@ void Renderer::work (const std::optional<RenderSettings>& main, const std::optio
             if (! job)
                 padsDirty = false;
         }
-        if (job && cur != nullptr && done)
+        if (job && (job->source != nullptr || (cur != nullptr && done)))
         {
             attemptedPad = job;
-            if (renderPad (*job, *cur, *done, startTicket))
+            if (job->source != nullptr ? renderOwn (*job, startTicket) : renderPad (*job, *cur, *done, startTicket))
             {
                 std::lock_guard<std::mutex> lock (mutex);
                 donePads[(size_t) job->pad] = job;
@@ -621,6 +623,49 @@ bool Renderer::renderPad (const PadJob& j, const Rendered& r, const RenderSettin
     pr.mask = j.mask;
     pr.startPos = j.startSec * r.positionsPerSecond;
     pr.endPos = j.endSec * r.positionsPerSecond;
+
+    auto next = std::make_unique<PadRenders>();
+    if (const auto* cur = padsOut.get())
+        next->pads = cur->pads;
+    next->pads[(size_t) j.pad] = pr;
+    padsOut.publish (std::move (next));
+    return true;
+}
+
+// A pad of a track that isn't on screen: its slice from that track, carried to the song's tempo and key the
+// way the main render would carry it (stretched in HQ Stretch; in tape mode the voice's rate does it).
+bool Renderer::renderOwn (const PadJob& j, uint64_t ticketAtStart)
+{
+    if (j.source == nullptr || j.source->full == nullptr || j.endSec <= j.startSec)
+        return false;
+    auto cancelled = [this, ticketAtStart] { return mainTicket.load() != ticketAtStart; };
+    const auto slice = mixSlice (*j.source, j.startSec, j.endSec, j.mask, j.stemGain);
+    if (slice->size() < 16)
+        return false;
+    const bool stretched = j.hqStretch && (std::abs (j.speed - 1.0) > 1e-6 || std::abs (j.semis) > 1e-4f);
+    const double lengthFactor = 1.0 + j.stretch / 100.0;
+    const double base = stretched ? slice->size() / j.speed : (double) slice->size();
+    const int outLength = std::max (16, (int) std::llround (base * lengthFactor));
+    const float semis = (stretched ? j.semis : 0.0f) + j.keyShift;
+    StereoPtr buf = slice;
+    if (outLength != slice->size() || std::abs (semis) > 1e-4f)
+    {
+        auto out = std::make_shared<Stereo>();
+        if (! stretchBuffer (*slice, *out, outLength, j.source->sampleRate, semis, j.formant, cancelled))
+            return false;
+        buf = out;
+    }
+
+    PadRender pr;
+    pr.buf = buf;
+    pr.own = true;
+    pr.key = j.key;
+    pr.rate = j.hqStretch ? 1.0 : j.speed * std::pow (2.0, j.semis / 12.0);
+    pr.cue = j.startSec;
+    pr.end = j.endSec;
+    pr.keyShift = j.keyShift;
+    pr.stretch = j.stretch;
+    pr.mask = j.mask;
 
     auto next = std::make_unique<PadRenders>();
     if (const auto* cur = padsOut.get())

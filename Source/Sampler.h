@@ -4,6 +4,7 @@
 // tested without a host. Audio data is prepared off the audio thread (see Renderer.h) and handed
 // over through Published<T> snapshots, so nothing here allocates or locks while playing.
 
+#include "msampler/Shape.h"
 #include "Ott.h"
 #include "PadFx.h"
 #include <algorithm>
@@ -47,6 +48,7 @@ enum class PadMode : int { Trigger = 0, Gate, Loop };
 struct Pad
 {
     double cue = -1.0;      // seconds into the source; negative = empty pad
+    int track = -1;         // whose source: a track id; -1 while empty (it takes the track on screen)
     double end = -1.0;      // seconds; negative = runs to the next cue
     float gainDb = 0.0f;
     float pan = 0.0f;       // -1..1
@@ -56,8 +58,9 @@ struct Pad
     float stretch = 0.0f;   // per-pad length change in percent (-75 .. +300)
     bool repitch = false; // vary the playback rate instead of stretching the slice
     float filter = 0.0f;    // per-pad filter: -1 low-pass .. 0 off .. +1 high-pass
-    float attackMs = 1.0f;
-    float releaseMs = 40.0f;
+    bool ownEnv = false;    // its own amp, filter and pitch envelopes; otherwise the instrument's
+    ms::Shape env;          // those, while ownEnv
+    ms::Mods mods;          // its own LFO and random, on top of the instrument's
     PadMode mode = PadMode::Gate; // pads play while held (and fade on release) unless set otherwise
     bool reverse = false;
     int choke = 0;          // 0 = none, otherwise pads in the same group cut each other
@@ -164,13 +167,24 @@ struct PadRender
     float keyShift = 0.0f, stretch = 0.0f;
     uint32_t mask = 0;
     double startPos = 0.0, endPos = 0.0; // in Rendered positions, for the playhead
+    // A pad of a track that isn't on screen: rendered from its own track at its own tempo, not from
+    // the main render. key: what it was made from (source, tempo, key, stems), rate: the voice's increment.
+    bool own = false;
+    uint64_t key = 0;
+    double rate = 1.0;
 
     bool matches (const Pad& p, double endSec, uint64_t gen) const
     {
-        return buf != nullptr && renderedGen == gen && std::abs (cue - p.cue) < 1e-9 && std::abs (end - endSec) < 1e-9
+        return buf != nullptr && ! own && renderedGen == gen && std::abs (cue - p.cue) < 1e-9 && std::abs (end - endSec) < 1e-9
                && std::abs (keyShift - p.keyShift) < 1e-4f && std::abs (stretch - p.renderStretch()) < 1e-4f && mask == p.stemMask;
     }
 };
+
+inline bool ownRenderMatches (const PadRender& r, const Pad& p, double endSec, uint64_t key)
+{
+    return r.buf != nullptr && r.own && r.key == key && key != 0 && std::abs (r.cue - p.cue) < 1e-9 && std::abs (r.end - endSec) < 1e-9
+           && std::abs (r.keyShift - p.keyShift) < 1e-4f && std::abs (r.stretch - p.renderStretch()) < 1e-4f && r.mask == p.stemMask;
+}
 
 struct PadRenders
 {
@@ -188,19 +202,27 @@ struct PadTable
     std::array<int, kNumPads> note {};      // the MIDI note each pad listens to
     std::array<int8_t, 128> noteToPad {};   // and the reverse, -1 when unused
     bool hasNoteMap = false;                // false for tables built by hand (tests): C1 + pad
+    // Tracks: the one on screen plays from the main render, when that is of its source; the others
+    // only from their own pad renders, made with renderKey.
+    int activeTrack = -1;                   // -1: tables built by hand, every pad is the main render's
+    uint64_t activeSource = 0;
+    std::array<uint64_t, kNumPads> renderKey {};
 };
 
 // Resolves each pad's end: its own end, else the next cue in time, else the end of the file.
-inline void resolveEnds (PadTable& t, double lengthSec)
+// Each track's pads among themselves; lengthOf (track) gives each one's length.
+template <typename LengthOf>
+inline void resolveEnds (PadTable& t, LengthOf&& lengthOf)
 {
-    std::vector<double> cues;
-    for (const auto& p : t.pads)
-        if (p.hasCue())
-            cues.push_back (p.cue);
-    std::sort (cues.begin(), cues.end());
     for (int i = 0; i < kNumPads; ++i)
     {
         const auto& p = t.pads[(size_t) i];
+        std::vector<double> cues;
+        for (const auto& q : t.pads)
+            if (q.hasCue() && q.track == p.track)
+                cues.push_back (q.cue);
+        std::sort (cues.begin(), cues.end());
+        const double lengthSec = lengthOf (p.track);
         double e = lengthSec;
         if (p.end > p.cue && p.hasCue())
             e = std::min (p.end, lengthSec);
@@ -213,14 +235,17 @@ inline void resolveEnds (PadTable& t, double lengthSec)
         t.endSec[(size_t) i] = e;
     }
 }
+inline void resolveEnds (PadTable& t, double lengthSec)
+{
+    resolveEnds (t, [lengthSec] (int) { return lengthSec; });
+}
 
 struct Globals
 {
     float gain = 1.0f;
     float filter = 0.0f;      // -1 low-pass .. 0 off .. +1 high-pass
     float velocity = 0.5f;    // velocity sensitivity 0..1
-    float attackMs = 0.0f;    // added to every pad's attack
-    float releaseMs = 0.0f;   // added to every pad's release
+    ms::Shape shape;          // the envelopes and filter every voice goes through (for renders away from the audio thread)
     float ott = 0.0f;         // OTT-style multiband compression amount 0..1 (0 = off)
     bool mono = true;         // one pad at a time
     bool keysMode = false;
@@ -313,7 +338,7 @@ public:
         filterSmoothed.fill (0.0f);
     }
 
-    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1)
+    void noteOn (int note, float velocity, const Context& c, int channel = 1, int padOverride = -1, const ms::SliceNote* slice = nullptr)
     {
         if (c.rendered == nullptr || c.pads == nullptr || c.rendered->length() == 0)
             return;
@@ -338,25 +363,39 @@ public:
         const auto& p = c.pads->pads[(size_t) pad];
         if (! p.hasCue())
             return;
+        // A pad of the track on screen plays from the main render once that is of its track; any other
+        // (or one caught by a switch) plays from its own render, or not at all: never another track's audio.
+        const bool onMain = c.pads->activeTrack < 0 || (p.track == c.pads->activeTrack && c.rendered->sourceId == c.pads->activeSource);
+        const PadRender* own = nullptr;
+        if (! onMain)
+        {
+            if (c.padRenders != nullptr && ownRenderMatches (c.padRenders->pads[(size_t) pad], p, c.pads->endSec[(size_t) pad], c.pads->renderKey[(size_t) pad]))
+                own = &c.padRenders->pads[(size_t) pad];
+            else
+                return;
+        }
 
         // Cut what this hit replaces: everything in mono, the same pad, or the same choke group.
         for (auto& v : voices)
         {
             if (! v.active)
                 continue;
-            const bool samePad = v.pad == pad && ! c.g.keysMode;
+            // For the multisampler a slice is played like any sample: several keys at once.
+            const bool samePad = v.pad == pad && ! c.g.keysMode && (slice == nullptr || (v.note == note && v.channel == channel));
+            if (slice != nullptr && slice->trigger != 0 && v.trigger == slice->trigger)
+                continue; // layers of one note
             const bool group = p.choke != 0 && v.choke == p.choke;
             const bool sameKey = c.g.keysMode && v.note == note && v.channel == channel;
-            if (c.g.mono || samePad || group || sameKey)
+            if ((c.g.mono && slice == nullptr) || samePad || group || sameKey)
                 v.fastRelease (sr);
         }
         // In mono a pad also takes over from the transport, so the song never plays twice.
-        if (c.g.mono)
+        if (c.g.mono && slice == nullptr)
             stopPreview();
 
         auto& v = freeVoice();
-        // With the transport stopped, the playhead follows the latest pad hit (one playhead).
-        if (! isPreviewing())
+        // With the transport stopped, the playhead follows the latest pad hit (one playhead): of the track on screen.
+        if (! isPreviewing() && onMain)
             followVoice.store ((int) (&v - voices.data()), std::memory_order_relaxed);
         const auto& r = *c.rendered;
         v = Voice {};
@@ -376,10 +415,19 @@ public:
         v.startPos = start;
         v.endPos = std::min (end, (double) r.length());
         v.inc = r.rate;
+        if (own != nullptr)
+        {
+            useBuffer (v, own->buf.get(), v.startPos, std::max (v.startPos + 1.0, end));
+            v.padRenders = c.padRenders;
+            v.padRendersGen = c.padRenders->gen;
+            v.inc = own->rate;
+            if (c.g.keysMode)
+                v.inc *= std::pow (2.0, keysSemis / 12.0);
+        }
 
         // A pad with its own key shift / stretch plays its own render when it's ready, and
         // falls back to tape-style pitch until then.
-        if (! c.g.keysMode && p.needsRender())
+        if (own == nullptr && ! c.g.keysMode && p.needsRender())
         {
             const auto* pr = c.padRenders != nullptr ? &c.padRenders->pads[(size_t) pad] : nullptr;
             if (pr != nullptr && pr->matches (p, c.pads->endSec[(size_t) pad], r.gen))
@@ -396,7 +444,7 @@ public:
         }
 
         // Keys mode: use the time-kept render of this semitone when it is ready.
-        if (c.g.keysMode)
+        if (own == nullptr && c.g.keysMode)
         {
             const int idx = (int) std::lround (keysSemis) + kKeysRange;
             const auto* k = c.keys;
@@ -419,17 +467,49 @@ public:
 
         if (p.repitch)
             v.inc *= p.speed();
+        if (slice != nullptr && slice->semis != 0.0)
+            v.inc *= std::pow (2.0, slice->semis / 12.0);
         v.pos = v.reverse ? std::max (v.startPos, v.endPos - 1.0) : v.startPos;
+        v.loopFrom = v.startPos;
+        v.loopTo = v.endPos;
+        if (slice != nullptr)
+        {
+            if (slice->from > 0.0) // part of the way in
+                v.pos += ((v.reverse ? v.startPos : std::max (v.startPos, v.endPos - 1.0)) - v.pos) * std::min (slice->from, 1.0);
+            const double length = v.endPos - v.startPos, a = std::clamp (slice->loopFrom, 0.0, 1.0), b = std::clamp (slice->loopTo, 0.0, 1.0);
+            if ((b - a) * length >= 32.0)
+            {
+                v.loopFrom = v.startPos + a * length;
+                v.loopTo = v.startPos + b * length;
+            }
+            v.pingPong = slice->pingPong;
+            if (slice->loopFade > 0.0f && ! v.pingPong)
+            {
+                const auto f = ms::loopFade (v.reverse ? v.endPos - v.loopTo : v.loopFrom - v.startPos, v.loopTo - v.loopFrom, (double) slice->loopFade);
+                v.loopFade = f.frames;
+                (v.reverse ? v.loopTo : v.loopFrom) += v.reverse ? -f.shorten : f.shorten;
+            }
+            v.trigger = slice->trigger;
+            v.live = slice->live;
+            v.select = slice->select;
+            v.selectGain = v.live ? ms::fadeWeight (v.select, select) : 1.0f;
+            v.shape.startGlide (slice->glide, slice->glideMs);
+        }
         if (v.reverse)
             v.inc = -v.inc;
 
-        const float velGain = 1.0f - c.g.velocity * (1.0f - velocity);
+        const float velGain = slice != nullptr ? slice->gain : 1.0f - c.g.velocity * (1.0f - velocity);
         const float g = std::pow (10.0f, p.gainDb / 20.0f) * velGain;
         const float pan = std::clamp (p.pan, -1.0f, 1.0f);
         v.gainL = g * std::cos ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
         v.gainR = g * std::sin ((pan + 1.0f) * 0.25f * 3.14159265f) * 1.41421356f;
-        v.attackStep = 1.0f / std::max (1.0f, (p.attackMs + c.g.attackMs) * 0.001f * (float) sr);
-        v.releaseSamples = std::max (1.0f, (p.releaseMs + c.g.releaseMs) * 0.001f * (float) sr);
+        // Every voice goes through envelopes: its pad's own, or the instrument's.
+        v.shaped = true;
+        v.mods.restart ((uint32_t) ++modSeed);
+        const auto& base = p.ownEnv ? p.env : shape;
+        const auto s = spread.used() ? spread.apply (base, v.mods.draws) : base;
+        v.attackStep = 1.0f / std::max (1.0f, s.amp.attackMs * 0.001f * (float) sr);
+        v.releaseSamples = std::max (1.0f, s.amp.releaseMs * 0.001f * (float) sr);
         v.stemMask = p.stemMask;
         v.filter = std::clamp (p.filter, -1.0f, 1.0f);
     }
@@ -522,6 +602,29 @@ public:
             }
     }
 
+    // The pitch wheel of a channel, -1 to 1. Every pad voice follows it.
+    void setBend (int channel, float value)
+    {
+        if (channel >= 1 && channel <= 16)
+            bends[(size_t) channel] = std::clamp (value, -1.0f, 1.0f);
+    }
+
+    // A choke group hit through the multisampler: its slices in the group, except those of that note.
+    void chokeSlices (int group, uint64_t trigger)
+    {
+        for (auto& v : voices)
+            if (v.active && v.shaped && v.trigger != trigger && v.pad >= 0 && v.choke == group)
+                v.fastRelease (sr);
+    }
+
+    // The multisampler's mono mode.
+    void cutSlices()
+    {
+        for (auto& v : voices)
+            if (v.active && v.shaped)
+                v.fastRelease (sr);
+    }
+
     // How much audio can still come out: the longest ringing voice (or the transport) plus its
     // release. Capped, because looped pads would otherwise report forever.
     double tailSeconds() const
@@ -562,6 +665,45 @@ public:
     {
         BusOut bus { outL, outR };
         renderBuses (&bus, 1, n, c);
+    }
+
+    // Another engine's audio for a pad: add up to kChunk samples here, then render as many. It goes
+    // through the pad's effects and output with the pad's own.
+    bool padInput (int pad, float*& l, float*& r)
+    {
+        if (pad < 0 || pad >= kNumPads || padL.size() < (size_t) kNumPads * kChunk)
+            return false;
+        l = padL.data() + (size_t) pad * kChunk;
+        r = padR.data() + (size_t) pad * kChunk;
+        external.set ((size_t) pad);
+        return true;
+    }
+    // The pads' volume and pitch while the multisampler plays them: 1 and 1 change nothing. The shape is
+    // only for the notes it starts.
+    // `selectNow` is where the multisampler's Select is, `wheelRange` the pitch wheel's in semitones.
+    // How far each note's envelopes differ, at random.
+    void setSpread (const ms::ShapeSpread& s) { spread = s; }
+
+    // From the instrument's LFO and random, every few dozen samples; and the tempo synced ones follow.
+    // perNote: the instrument's random, when each note takes its own value of it.
+    void setModulation (float cutoffSemis, float pan, double bpm, const ms::Osc* perNote = nullptr)
+    {
+        noteRandomOn = perNote != nullptr && perNote->used();
+        if (noteRandomOn)
+            noteRandom = *perNote;
+        modCutoff = cutoffSemis;
+        modPan = pan;
+        modBpm = bpm > 0.0 ? bpm : 120.0;
+    }
+
+    void setVoiceControls (float gain, double bend, const ms::Shape& s, float selectNow = 0.0f, bool selectLive = false, float wheelRange = 0.0f)
+    {
+        shape = s;
+        if (selectLive || activeVoices() == 0)
+            select = selectNow;
+        bendRange = wheelRange;
+        voiceGainTarget = gain;
+        voiceBend = bend;
     }
 
     // All output buses (bus 0 is the main output; a bus the host has not enabled has null pointers).
@@ -640,14 +782,25 @@ private:
         float filter = 0.0f;
         std::array<detail::Svf, 2> svf {};
         double pos = 0, inc = 1, startPos = 0, endPos = 0;
+        double loopFrom = 0, loopTo = 0; // within them
+        // From the multisampler: see ms::SliceNote.
+        double loopFade = 0;
+        bool pingPong = false, live = false;
+        ms::SelectRange select;
+        float selectGain = 1.0f;
+        uint64_t trigger = 0;
         float gainL = 1, gainR = 1;
         float env = 0, attackStep = 1, releaseSamples = 1, releaseStep = 0;
         uint32_t stemMask = 0xffffffffu;
         std::array<float, kMaxStems> w {};
+        bool shaped = false, decaying = false; // through the instrument's envelopes (every pad voice; not the transport)
+        ms::VoiceShape shape;
+        ms::VoiceMods mods; // its pad's LFO and random
 
         void release()
         {
             released = true;
+            shape.release();
             releaseStep = env / releaseSamples;
         }
         void fastRelease (double rate)
@@ -725,7 +878,13 @@ private:
         // Pads with their own EQ / effects render into a scratch pair and go through their strip;
         // everything else is written straight to its bus, exactly as before.
         const bool haveScratch = padL.size() >= (size_t) kNumPads * kChunk;
-        std::bitset<kNumPads> dirty;
+        std::bitset<kNumPads> dirty = external;
+        external.reset();
+        const float voiceGainFrom = voiceGain;
+        voiceGain += (voiceGainTarget - voiceGain) * (float) (1.0 - std::exp (-n / (0.005 * sr)));
+        if (std::abs (voiceGain - voiceGainTarget) < 1.0e-5f || activeVoices() == 0)
+            voiceGain = voiceGainTarget;
+        voiceGainStep = (voiceGain - voiceGainFrom) / (float) n;
         for (auto* vp : allVoices())
         {
             auto& v = *vp;
@@ -736,7 +895,7 @@ private:
             if (c.pads != nullptr && (v.pad >= 0 && v.pad < kNumPads))
             {
                 const auto& fx = c.pads->pads[(size_t) v.pad].fx;
-                if (haveScratch && (fx.active() || stripAwake[(size_t) v.pad]))
+                if (haveScratch && (fx.active() || stripAwake[(size_t) v.pad] || dirty.test ((size_t) v.pad)))
                 {
                     dl = padL.data() + (size_t) v.pad * kChunk;
                     dr = padR.data() + (size_t) v.pad * kChunk;
@@ -748,7 +907,49 @@ private:
                     dr = bus[(size_t) fx.out].r;
                 }
             }
-            renderVoice (v, dl, dr, n, numStems);
+            if (v.shaped)
+            {
+                constexpr int piece = 32;
+                for (int at = 0; at < n && v.active; at += piece)
+                {
+                    const int len = std::min (piece, n - at);
+                    const auto* padMods = c.pads != nullptr && v.pad >= 0 && v.pad < kNumPads ? &c.pads->pads[(size_t) v.pad].mods : nullptr;
+                    auto m = v.mods.next (padMods != nullptr && padMods->used() ? padMods : nullptr, noteRandomOn ? &noteRandom : nullptr, len, sr, modBpm);
+                    m.cutoffSemis += modCutoff;
+                    m.pan += modPan;
+                    const auto vs = voiceShape (v, c);
+                    const double speed = v.shape.prepare (vs, len, sr, (double) (v.channel <= 16 ? bends[(size_t) v.channel] * bendRange : 0.0f) + m.pitchSemis,
+                                                          (double) m.cutoffSemis);
+                    // The LFOs' and randoms' level and pan, eased in over a few milliseconds.
+                    const float wantL = m.gain * m.left(), wantR = m.gain * m.right();
+                    if (v.mods.gainL < 0.0f)
+                    {
+                        v.mods.gainL = wantL;
+                        v.mods.gainR = wantR;
+                    }
+                    else
+                    {
+                        const float k = (float) (1.0 - std::exp (-len / (0.003 * sr)));
+                        v.mods.gainL += (wantL - v.mods.gainL) * k;
+                        v.mods.gainR += (wantR - v.mods.gainR) * k;
+                    }
+                    const float before = v.selectGain;
+                    if (v.live)
+                    {
+                        const float to = ms::fadeWeight (v.select, select);
+                        v.selectGain = std::abs (to - before) < 1.0e-5f ? to : before + (to - before) * (float) (1.0 - std::exp (-len / (0.005 * sr)));
+                    }
+                    const float from = (voiceGainFrom + voiceGainStep * (float) at) * before, to = (voiceGainFrom + voiceGainStep * (float) (at + len)) * v.selectGain;
+                    const float keepL = v.gainL, keepR = v.gainR;
+                    v.gainL *= v.mods.gainL;
+                    v.gainR *= v.mods.gainR;
+                    renderVoice (v, dl + at, dr + at, len, numStems, from, (to - from) / (float) len, voiceBend * speed, vs);
+                    v.gainL = keepL;
+                    v.gainR = keepR;
+                }
+                continue;
+            }
+            renderVoice (v, dl, dr, n, numStems, vp == &preview ? 1.0f : voiceGainFrom, vp == &preview ? 0.0f : voiceGainStep, vp == &preview ? 1.0 : voiceBend, shape);
         }
         if (! preview.active)
             previewView.on.store (false, std::memory_order_relaxed);
@@ -764,7 +965,8 @@ private:
                 const auto& fx = c.pads->pads[(size_t) p].fx;
                 float* pl = padL.data() + (size_t) p * kChunk;
                 float* pr = padR.data() + (size_t) p * kChunk;
-                const float peak = strips[(size_t) p].process (pl, pr, n, fx);
+                // A pad without effects is here only for another engine's audio.
+                const float peak = fx.active() || stripAwake[(size_t) p] ? strips[(size_t) p].process (pl, pr, n, fx) : 0.0f;
                 const int dest = fx.out > 0 && fx.out < numBuses && bus[(size_t) fx.out].l != nullptr ? fx.out : 0;
                 for (int i = 0; i < n; ++i)
                 {
@@ -827,7 +1029,21 @@ private:
         }
     }
 
-    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems)
+    // A pad's own envelopes, or the instrument's.
+    const ms::Shape& shapeFor (int pad, const Context& c) const
+    {
+        if (c.pads != nullptr && pad >= 0 && pad < kNumPads && c.pads->pads[(size_t) pad].ownEnv)
+            return c.pads->pads[(size_t) pad].env;
+        return shape;
+    }
+    // This voice's: with its note's spread, if there is one.
+    ms::Shape voiceShape (const Voice& v, const Context& c) const
+    {
+        const auto& base = shapeFor (v.pad, c);
+        return spread.used() ? spread.apply (base, v.mods.draws) : base;
+    }
+
+    void renderVoice (Voice& v, float* outL, float* outR, int n, int numStems, float gain, float gainStep, double bend, const ms::Shape& vs)
     {
         const Stereo* single = v.buf != nullptr ? v.buf : (v.useFull ? v.rendered->full.get() : nullptr);
         // Per-pad filter, same curve as the global one.
@@ -835,6 +1051,7 @@ private:
         const bool fOn = fa > 0.02f, fHigh = v.filter > 0.0f;
         const float fHz = fHigh ? 20.0f * std::pow (400.0f, fa) : 20000.0f * std::pow (1.0f / 250.0f, fa);
         const float fG = std::tan (3.14159265f * std::min (fHz, (float) sr * 0.45f) / (float) sr);
+        const float decay = v.shaped ? (float) ms::decayRate (vs.amp.decayMs, sr) : 0.0f;
         const double edgeFade = 0.003 * sr; // de-click the end of every slice
         const int length = single != nullptr ? single->size() : v.rendered->length();
         // A backwards fractional read can interpolate against the previous slice at its start.
@@ -845,16 +1062,29 @@ private:
         for (int i = 0; i < n; ++i)
         {
             // Loop wraps; other modes stop at the slice edge.
-            if (v.inc > 0 ? v.pos >= v.endPos : v.pos < v.startPos)
+            // For the multisampler a loop also goes on through the release, as its own do.
+            const bool looping = v.mode == PadMode::Loop && (! v.released || v.shaped) && v.loopTo > v.loopFrom;
+            const double low = looping ? v.loopFrom : v.startPos, high = looping ? v.loopTo : v.endPos;
+            if (looping && v.pingPong)
             {
-                if (v.mode == PadMode::Loop && ! v.released && v.endPos > v.startPos)
+                const double turn = high - 1.0 - low;
+                if (v.inc > 0 ? v.pos > high - 1.0 : v.pos < low)
                 {
-                    const double span = v.endPos - v.startPos;
+                    const double way = std::fmod (v.inc < 0 ? 2.0 * turn + low - v.pos : v.pos - low, 2.0 * turn);
+                    v.inc = way > turn ? -std::abs (v.inc) : std::abs (v.inc);
+                    v.pos = low + (way > turn ? 2.0 * turn - way : way);
+                }
+            }
+            else if (v.inc > 0 ? v.pos >= high : v.pos < low)
+            {
+                if (looping)
+                {
+                    const double span = high - low;
                     v.pos += v.reverse ? span : -span;
-                    if (v.pos < v.startPos || v.pos >= v.endPos)
+                    if (v.pos < low || v.pos >= high)
                     {
-                        const double offset = std::fmod (v.pos - v.startPos, span);
-                        v.pos = (offset < 0.0 ? v.endPos : v.startPos) + offset;
+                        const double offset = std::fmod (v.pos - low, span);
+                        v.pos = (offset < 0.0 ? high : low) + offset;
                     }
                 }
                 else
@@ -878,40 +1108,62 @@ private:
                     return;
                 }
             }
+            else if (v.decaying)
+            {
+                v.env += (vs.amp.sustain - v.env) * decay;
+                if (vs.amp.sustain <= 0.0f && v.env < 1.0e-4f)
+                {
+                    v.active = false;
+                    return;
+                }
+            }
             else if (v.env < 1.0f)
             {
                 v.env = std::min (1.0f, v.env + v.attackStep);
+                v.decaying = v.shaped && v.env >= 1.0f;
             }
 
             float edge = 1.0f;
-            if (v.mode != PadMode::Loop || v.released)
+            if (! looping)
             {
                 const double left = v.inc > 0 ? v.endPos - v.pos : v.pos - v.startPos;
                 if (left < edgeFade)
                     edge = (float) std::max (0.0, left / edgeFade);
             }
 
-            float l = 0.0f, r = 0.0f;
-            if (single != nullptr)
-            {
-                l = detail::hermite (single->l.data() + readStart, readEnd - readStart, v.pos - readStart);
-                r = detail::hermite (single->r.data() + readStart, readEnd - readStart, v.pos - readStart);
-            }
-            else
-            {
-                for (int s = 0; s < numStems; ++s)
+            const auto read = [&] (double at, float& l, float& r) {
+                if (single != nullptr)
                 {
-                    const float w = v.w[(size_t) s];
-                    if (w <= 0.0f)
-                        continue;
-                    const auto& st = *v.rendered->stems[(size_t) s];
-                    const int stemEnd = v.reverse ? std::min (readEnd, st.size()) : st.size();
-                    if (stemEnd <= readStart)
-                        continue;
-                    l += w * detail::hermite (st.l.data() + readStart, stemEnd - readStart, v.pos - readStart);
-                    r += w * detail::hermite (st.r.data() + readStart, stemEnd - readStart, v.pos - readStart);
+                    l = detail::hermite (single->l.data() + readStart, readEnd - readStart, at - readStart);
+                    r = detail::hermite (single->r.data() + readStart, readEnd - readStart, at - readStart);
                 }
-            }
+                else
+                {
+                    for (int s = 0; s < numStems; ++s)
+                    {
+                        const float w = v.w[(size_t) s];
+                        if (w <= 0.0f)
+                            continue;
+                        const auto& st = *v.rendered->stems[(size_t) s];
+                        const int stemEnd = v.reverse ? std::min (readEnd, st.size()) : st.size();
+                        if (stemEnd <= readStart)
+                            continue;
+                        l += w * detail::hermite (st.l.data() + readStart, stemEnd - readStart, at - readStart);
+                        r += w * detail::hermite (st.r.data() + readStart, stemEnd - readStart, at - readStart);
+                    }
+                }
+            };
+            float l = 0.0f, r = 0.0f;
+            read (v.pos, l, r);
+            if (looping && v.loopFade > 0.0)
+                if (const double into = v.reverse ? low + v.loopFade - v.pos : v.pos - (high - v.loopFade); into > 0.0)
+                {
+                    float l2 = 0.0f, r2 = 0.0f;
+                    read (v.pos + (v.reverse ? high - low : low - high), l2, r2);
+                    const auto share = (float) std::min (1.0, into / v.loopFade);
+                    l += share * (l2 - l);
+                    r += share * (r2 - r);
+                }
 
             if (fOn)
             {
@@ -921,11 +1173,14 @@ private:
                 v.svf[1].tick (r, fG, 1.2f, lo, hi);
                 r = fHigh ? hi : lo;
             }
+            if (v.shaped)
+                v.shape.process (l, r);
 
-            const float e = v.env * edge;
+            gain += gainStep;
+            const float e = v.env * edge * gain;
             outL[i] += l * e * v.gainL;
             outR[i] += r * e * v.gainR;
-            v.pos += v.inc;
+            v.pos += v.inc * bend;
         }
     }
 
@@ -974,6 +1229,18 @@ private:
     std::vector<PadStrip> strips = std::vector<PadStrip> (kNumPads);
     std::vector<float> padL, padR; // kNumPads x kChunk scratch for pads that run through their strip
     std::array<bool, kNumPads> stripAwake {};
+    std::bitset<kNumPads> external; // pads with input waiting in padL/padR
+    float voiceGain = 1.0f, voiceGainTarget = 1.0f, voiceGainStep = 0.0f;
+    double voiceBend = 1.0;
+    float modCutoff = 0.0f, modPan = 0.0f; // the instrument's LFO and random, now
+    double modBpm = 120.0;
+    ms::Osc noteRandom;
+    bool noteRandomOn = false;
+    ms::ShapeSpread spread;
+    uint32_t modSeed = 0;
+    float select = 0.0f, bendRange = 0.0f;
+    std::array<float, 17> bends {}; // by channel
+    ms::Shape shape;
     std::array<int, kNumPads> quietSamples {};
     uint64_t clock = 0;
 };

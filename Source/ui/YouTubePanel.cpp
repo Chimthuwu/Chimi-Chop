@@ -670,7 +670,7 @@ void YouTubePanel::timerCallback()
     else if (mode == Mode::Browsing && ! sawPage
              && juce::Time::getMillisecondCounter() - browserStartedMs > (juce::uint32) browserGraceMs)
     {
-        setStatus ("The embedded browser did not start (Windows and macOS only)");
+        setStatus ("The embedded browser did not start");
     }
 }
 

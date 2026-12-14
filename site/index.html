@@ -4,22 +4,97 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chimi Chop: a chopping sampler plug-in</title>
-<meta name="description" content="Chimi Chop is a waveform-first chopping sampler for VST3 and standalone: slice a track onto pads, separate stems, play patterns, and give every pad its own EQ, effects and mixer channel.">
+<meta name="description" content="Free, open-source chopping sampler: slice tracks onto 64 pads, separate stems, sequence 16 steps. VST3 and standalone on Windows, VST3 and LV2 on Linux.">
 <link rel="canonical" href="https://chimi-chop.pages.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Chimi Chop">
 <meta property="og:url" content="https://chimi-chop.pages.dev/">
-<meta property="og:title" content="Chimi Chop: chop it, play it, route it">
-<meta property="og:description" content="A waveform-first chopping sampler. Per-pad EQ and FX, 16 outputs, stems and patterns. VST3 + standalone for Windows and Linux.">
+<meta property="og:title" content="Chimi Chop — a waveform-first chopping sampler">
+<meta property="og:description" content="Chimi Chop is a waveform-first chopping sampler. Slice any track onto 64 pads, separate stems, and sequence 16 steps. VST3 and standalone on Windows, VST3 and LV2 on Linux.">
 <meta property="og:image" content="https://chimi-chop.pages.dev/img/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1240">
 <meta property="og:image:height" content="865">
 <meta property="og:image:alt" content="The Chimi Chop plug-in: a waveform with two banks of pads and the pad controls">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Chimi Chop: chop it, play it, route it">
-<meta name="twitter:description" content="A waveform-first chopping sampler. Per-pad EQ and FX, 16 outputs, stems and patterns.">
+<meta name="twitter:title" content="Chimi Chop — a waveform-first chopping sampler">
+<meta name="twitter:description" content="A waveform-first chopping sampler: slice tracks onto 64 pads, separate stems, sequence 16 steps, with a built-in multisampler. VST3 and standalone on Windows, VST3 and LV2 on Linux. GitHub: github.com/Chimthuwu/Chimi-Chop — SoundCloud: soundcloud.com/memoske">
 <meta name="twitter:image" content="https://chimi-chop.pages.dev/img/og.png">
+<script id="discord:component-embed" type="application/json">
+{
+  "component": {
+    "type": 17,
+    "accent_color": 3991237,
+    "components": [
+      {
+        "type": 9,
+        "components": [
+          {
+            "type": 10,
+            "content": "# **Chimi Chop**\nA waveform-first chopping sampler for VST3 and standalone."
+          }
+        ],
+        "accessory": {
+          "type": 11,
+          "media": {
+            "url": "https://chimi-chop.pages.dev/img/logo.png"
+          }
+        }
+      },
+      {
+        "type": 14,
+        "spacing": 1
+      },
+      {
+        "type": 10,
+        "content": "- **64 pads** — automatic chopping of any track into slices\n- **Per-pad EQ and effects**, envelopes, and LFO/RANDOM modulation\n- **16-step sequencer** — trigger pads or multisampler notes per step\n- **Built-in multisampler** — slices from every track in a single instrument\n- **Stem separation** — drums, bass, other, and vocals\n- **16 outputs** — VST3 and standalone on Windows, VST3 and LV2 on Linux"
+      },
+      {
+        "type": 12,
+        "items": [
+          {
+            "media": {
+              "url": "https://chimi-chop.pages.dev/img/og.png"
+            },
+            "description": "Chimi Chop PAD workspace with two banks of pads"
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 5,
+            "label": "GitHub",
+            "url": "https://github.com/Chimthuwu/Chimi-Chop"
+          },
+          {
+            "type": 2,
+            "style": 5,
+            "label": "SoundCloud",
+            "url": "https://soundcloud.com/memoske"
+          },
+          {
+            "type": 2,
+            "style": 5,
+            "label": "Downloads",
+            "url": "https://github.com/Chimthuwu/Chimi-Chop/releases"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "-# Chimi Chop 1.3.0 · Free and open-source software (AGPLv3)"
+      }
+    ]
+  }
+}
+</script>
 <meta name="theme-color" content="#0b0e13">
 <link rel="icon" href="img/logo.png">
 <style>
@@ -40,7 +115,7 @@
   .btn { display:inline-block; background:var(--accent); color:#04120f; font-weight:700; padding:13px 26px; border-radius:8px; text-decoration:none; margin:6px; }
   .btn.alt { background:transparent; color:var(--text); border:1px solid var(--line); }
   .btn:hover { filter:brightness(1.1); }
-  .shot { border:1px solid var(--line); border-radius:10px; width:100%; display:block; box-shadow:0 20px 60px rgba(0,0,0,.5); }
+  .shot { border:1px solid var(--line); border-radius:10px; width:100%; height:auto; display:block; box-shadow:0 20px 60px rgba(0,0,0,.5); }
   section { padding:56px 0; }
   h2 { font-size:30px; margin:0 0 8px; letter-spacing:-.01em; }
   .lede { color:var(--dim); margin:0 0 28px; max-width:680px; }
@@ -53,6 +128,7 @@
   .feature.flip .copy { order:2; }
   .feature h3 { font-size:26px; margin:0 0 10px; }
   .feature p { color:var(--dim); margin:0 0 10px; }
+  .feature p.tag { display:inline-block; color:var(--accent); border:1px solid var(--accent); border-radius:999px; padding:2px 12px; font-size:13px; }
   .dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:16px; }
   .dl .card { display:flex; flex-direction:column; gap:10px; }
   .dl .btn { margin:0; text-align:center; }
@@ -67,14 +143,14 @@
 <div class="wrap">
   <header>
     <img src="img/logo.png" alt="Chimi Chop">
-    <nav><a href="#features">Features</a><a href="#download">Download</a><a href="#install">Install</a><a href="https://github.com/Chimthuwu/ChimChops">GitHub</a></nav>
+    <nav><a href="#features">Features</a><a href="#download">Download</a><a href="#install">Install</a><a href="https://github.com/Chimthuwu/Chimi-Chop">GitHub</a></nav>
   </header>
 
   <div class="hero">
     <h1>Chop it. Play it. <span>Route it.</span></h1>
-    <p>Chimi Chop is a waveform-first chopping sampler. Slice a track onto pads, split it into stems, play it back as patterns, and give every pad its own EQ, effects and mixer channel.</p>
+    <p>Chimi Chop is a waveform-first chopping sampler. Slice a track onto pads, split it into stems, sequence it in sixteen steps, and give every pad its own EQ, effects and mixer channel.</p>
     <a class="btn" href="#download">Download</a>
-    <a class="btn alt" href="https://github.com/Chimthuwu/ChimChops/releases">All releases</a>
+    <a class="btn alt" href="https://github.com/Chimthuwu/Chimi-Chop/releases">All releases</a>
   </div>
   <img class="shot" src="img/banks-two.png" alt="Chimi Chop showing a waveform with two banks of sixteen pads" width="1240" height="865">
 
@@ -96,20 +172,35 @@
       <img class="shot" src="img/fx.png" alt="The parametric EQ curve and effect knobs for a pad" loading="lazy" width="1240" height="860">
     </div>
 
-    <div class="feature flip">
-      <div class="copy">
-        <h3>Patterns you can drag out</h3>
-        <p>Sixteen built-in arpeggios and drum grooves play your pads in time with the host. Like one? Drag it into your piano roll as a MIDI clip on the pads' own keys.</p>
-      </div>
-      <img class="shot" src="img/pattern.png" alt="The pattern workspace with sixteen rhythm tiles" loading="lazy" width="1240" height="860">
-    </div>
-
     <div class="feature">
       <div class="copy">
         <h3>A real control surface</h3>
         <p>Volume, filter, velocity, pitch, attack and release, a one-knob OTT multiband compressor, and a mixer that fills the screen.</p>
+        <p>A sixteen-step sequencer sits on top: each step plays a pad or a multisampler note, the built-in rhythms fill it as presets, and the LFO and random can move which pad, note and velocity each step plays. Drag the row into your piano roll as MIDI.</p>
       </div>
-      <img class="shot" src="img/global.png" alt="The global controls and the four-stem mixer" loading="lazy" width="1240" height="860">
+      <img class="shot" src="img/global.png" alt="The global controls, the step sequencer and the four-stem mixer" loading="lazy" width="1240" height="873">
+    </div>
+
+    <div class="feature" id="multisampler">
+      <div class="copy">
+        <p class="tag">Coming in the next version</p>
+        <h3>A multisampler built in</h3>
+        <p>Your chops become its first samples. Drop more on a pad and they take turns, layer, split by velocity, or wait for a knob to pick one. See them as a map over the keyboard or as a list.</p>
+        <p>It sits above the same pads as the chopper, so every sample goes through a pad: its level, pan, filter, choke group, EQ, effects and output.</p>
+        <p>Every sample has its own start, end and play position, plays as a one-shot or loops, with a crossfade so it doesn't click, or back and forth. Over all of it: amp, filter and pitch envelopes, glide, the pitch wheel, and poly or mono.</p>
+        <p>Turn SELECT while you hold a note and it moves between samples as you play.</p>
+      </div>
+      <img class="shot" src="img/multi.png" alt="The multisampler: twelve piano samples mapped over the keyboard, one sample's waveform, and the pads below" loading="lazy" width="1240" height="1021">
+    </div>
+
+    <div class="feature flip" id="tracks">
+      <div class="copy">
+        <p class="tag">Coming in the next version</p>
+        <h3>Chop several tracks at once</h3>
+        <p>Load a few samples and each one gets a tab above the waveform. Chop one, switch to the next, chop that: every track's pads keep playing, at the same tempo and key.</p>
+        <p>Click a pad and its track comes back on screen. Samples you've added to the multisampler can be opened as tracks too.</p>
+      </div>
+      <img class="shot" src="img/tracks.png" alt="Three track tabs above the waveform, with pads from different tracks below" loading="lazy" width="1240" height="865">
     </div>
   </section>
 
@@ -120,20 +211,20 @@
       <div class="card">
         <h3>Windows installer</h3>
         <p class="note">Windows 10/11, 64-bit. Installs the VST3 into Common Files.</p>
-        <a class="btn" href="https://github.com/Chimthuwu/ChimChops/releases/download/v1.3.0/ChimiChop-1.3.0-Windows-Setup.exe">ChimiChop-1.3.0-Windows-Setup.exe</a>
+        <a class="btn" href="https://github.com/Chimthuwu/Chimi-Chop/releases/download/v1.3.0/ChimiChop-1.3.0-Windows-Setup.exe">ChimiChop-1.3.0-Windows-Setup.exe</a>
       </div>
       <div class="card">
         <h3>Windows portable</h3>
         <p class="note">The VST3 plus the standalone app in a zip. Copy where you like.</p>
-        <a class="btn alt" href="https://github.com/Chimthuwu/ChimChops/releases/download/v1.3.0/ChimiChop-1.3.0-Windows-Portable.zip">ChimiChop-1.3.0-Windows-Portable.zip</a>
+        <a class="btn alt" href="https://github.com/Chimthuwu/Chimi-Chop/releases/download/v1.3.0/ChimiChop-1.3.0-Windows-Portable.zip">ChimiChop-1.3.0-Windows-Portable.zip</a>
       </div>
       <div class="card">
         <h3>Linux</h3>
         <p class="note">x64. VST3 and LV2, with an install script.</p>
-        <a class="btn alt" href="https://github.com/Chimthuwu/ChimChops/releases/download/v1.3.0/ChimiChop-1.3.0-Linux-x64.tar.gz">ChimiChop-1.3.0-Linux-x64.tar.gz</a>
+        <a class="btn alt" href="https://github.com/Chimthuwu/Chimi-Chop/releases/download/v1.3.0/ChimiChop-1.3.0-Linux-x64.tar.gz">ChimiChop-1.3.0-Linux-x64.tar.gz</a>
       </div>
     </div>
-    <p class="note" style="margin-top:18px">macOS: the signed build needs a Mac and is not part of 1.3.0 yet. Check <a href="https://github.com/Chimthuwu/ChimChops/releases">the releases page</a>. Every download is built by GitHub Actions; see <a href="https://github.com/Chimthuwu/ChimChops/blob/main/SECURITY.md">SECURITY.md</a> to verify it.</p>
+    <p class="note" style="margin-top:18px">Every download is built by GitHub Actions; see <a href="https://github.com/Chimthuwu/Chimi-Chop/blob/main/SECURITY.md">SECURITY.md</a> to verify it.</p>
   </section>
 
   <section id="install">
@@ -148,7 +239,7 @@
 
   <footer>
     <span>Chimi Chop 1.3.0</span>
-    <span><a href="https://github.com/Chimthuwu/ChimChops">Source and issues on GitHub</a></span>
+    <span><a href="https://github.com/Chimthuwu/Chimi-Chop">Source and issues on GitHub</a> · <a href="https://soundcloud.com/memoske">memoske on SoundCloud</a></span>
   </footer>
 </div>
 </body>

@@ -1,5 +1,5 @@
-// The AVX2 + FMA network engine (x86-64 only; empty elsewhere, so it is safe
-// in a macOS universal build). Selected at run time by Stems.cpp when
+// The AVX2 + FMA network engine (x86-64 only; empty elsewhere). Selected at
+// run time by Stems.cpp when
 // cpuSupportsAvx2Fma() is true; the generic engine covers every other CPU.
 //
 // How this file avoids illegal instructions on older CPUs:

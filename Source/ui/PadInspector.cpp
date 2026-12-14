@@ -42,7 +42,7 @@ void PadInspector::FxToggle::paintButton (juce::Graphics& g, bool over, bool dow
     }
     else
     {
-        drawSkyText (g, "FX", getLocalBounds(), font (juce::jlimit (11.0f, 24.0f, h * 0.36f), true), true, isEnabled());
+        drawSkyText (g, getName(), getLocalBounds(), font (juce::jlimit (11.0f, 24.0f, h * 0.36f), true), true, isEnabled());
         if (hasEffects)
         {
             g.setColour (theme.accent());
@@ -62,6 +62,15 @@ PadInspector::PadInspector (FlayrChopProcessor& processor, EqEditor& eqEditor) :
     fxBtn.setClickingTogglesState (false);
     fxBtn.setTitle ("Pad FX");
     fxBtn.onClick = [this] { setFxMode (! fxMode); };
+    addAndMakeVisible (envBtn);
+    addAndMakeVisible (envCaption);
+    envCaption.setFont (font (9.5f, true));
+    envCaption.setColour (juce::Label::textColourId, dim);
+    envCaption.setJustificationType (juce::Justification::centred);
+    envCaption.setInterceptsMouseClicks (false, false);
+    envBtn.setClickingTogglesState (false);
+    envBtn.setTitle ("Pad envelopes");
+    envBtn.onClick = [this] { setEnvMode (! envMode); };
 
     eq.onNodeMoved = [this] (int b, float hz, float db) {
         editFx ([=] (PadFx& f) { f.eqFreq[(size_t) b] = hz; f.eqGain[(size_t) b] = db; }, "Pad EQ");
@@ -171,18 +180,6 @@ PadInspector::PadInspector (FlayrChopProcessor& processor, EqEditor& eqEditor) :
     padFilter.slider.setTooltip ("Left: low-pass. Right: high-pass.");
     padFilter.slider.setDoubleClickReturnValue (true, 0.0);
     padFilter.slider.onValueChange = [this] { editPad ([this] (Pad& p) { p.filter = (float) padFilter.slider.getValue(); }, "Pad filter"); };
-
-    setupKnob (padAttack, "ATTACK");
-    padAttack.slider.setRange (0.0, 2000.0, 0.1);
-    padAttack.slider.setSkewFactorFromMidPoint (60.0);
-    padAttack.slider.setTextValueSuffix (" ms");
-    padAttack.slider.onValueChange = [this] { editPad ([this] (Pad& p) { p.attackMs = (float) padAttack.slider.getValue(); }, "Pad attack"); };
-
-    setupKnob (padRelease, "RELEASE");
-    padRelease.slider.setRange (1.0, 4000.0, 0.1);
-    padRelease.slider.setSkewFactorFromMidPoint (150.0);
-    padRelease.slider.setTextValueSuffix (" ms");
-    padRelease.slider.onValueChange = [this] { editPad ([this] (Pad& p) { p.releaseMs = (float) padRelease.slider.getValue(); }, "Pad release"); };
 
     setupKnob (padKey, "PITCH");
     padKey.slider.setRange (-Pad::maxKeyShift, Pad::maxKeyShift, 1.0);
@@ -304,11 +301,28 @@ void PadInspector::editFx (const std::function<void (PadFx&)>& fn, const juce::S
     editPad ([fn] (Pad& p) { fn (p.fx); p.fx.sanitise(); }, editName);
 }
 
+void PadInspector::setEnvMode (bool on)
+{
+    if (envMode == on)
+        return;
+    envMode = on;
+    if (on)
+        fxMode = false;
+    fxBtn.setToggleState (fxMode, juce::dontSendNotification);
+    refresh();
+    resized();
+    repaint();
+    if (onFxModeChanged)
+        onFxModeChanged();
+}
+
 void PadInspector::setFxMode (bool on)
 {
     if (fxMode == on)
         return;
     fxMode = on;
+    if (on)
+        envMode = false;
     fxBtn.setToggleState (on, juce::dontSendNotification);
     refresh();
     resized();
@@ -374,16 +388,17 @@ void PadInspector::refresh()
     const bool gainMixed = valueIsMixed ([] (const Pad& q) { return q.gainDb; });
     const bool panMixed = valueIsMixed ([] (const Pad& q) { return q.pan; });
     const bool filterMixed = valueIsMixed ([] (const Pad& q) { return q.filter; });
-    const bool attackMixed = valueIsMixed ([] (const Pad& q) { return q.attackMs; });
-    const bool releaseMixed = valueIsMixed ([] (const Pad& q) { return q.releaseMs; });
     const bool keyMixed = valueIsMixed ([] (const Pad& q) { return q.keyShift; });
     const bool stretchMixed = valueIsMixed ([] (const Pad& q) { return q.stretch; });
     const bool modeMixed = valueIsMixed ([] (const Pad& q) { return (float) q.mode; });
     const bool chokeMixed = valueIsMixed ([] (const Pad& q) { return (float) q.choke; });
     bool hasForward = false, hasReversed = false, hasStretch = false, hasRepitch = false;
+    multiSamples = false;
     for (const auto pad : sel)
     {
         const auto slice = proc.getPad (pad);
+        if (proc.padPlaysMulti (pad))
+            multiSamples = true;
         if (slice.hasCue())
         {
             hasForward |= ! slice.reverse;
@@ -393,10 +408,11 @@ void PadInspector::refresh()
         }
     }
     const bool reverseMixed = hasForward && hasReversed;
-    editingSlices = hasForward || hasReversed;
+    sliceOnPad = hasForward || hasReversed;
+    editingSlices = sliceOnPad || multiSamples;
     const bool favoriteMixed = valueIsMixed ([] (const Pad& q) { return q.favorite ? 1.0f : 0.0f; });
 
-    const bool anyMixed = gainMixed || panMixed || filterMixed || attackMixed || releaseMixed || keyMixed
+    const bool anyMixed = gainMixed || panMixed || filterMixed || keyMixed
                           || stretchMixed || modeMixed || chokeMixed || reverseMixed || favoriteMixed
                           || (hasStretch && hasRepitch);
 
@@ -415,8 +431,11 @@ void PadInspector::refresh()
     else
     {
         title.setText ("PAD " + padLabel (i), juce::dontSendNotification);
-        title.setColour (juce::Label::textColourId, p.hasCue() ? text : dim);
-        if (p.hasCue())
+        title.setColour (juce::Label::textColourId, p.hasCue() || multiSamples ? text : dim);
+        if (multiSamples)
+            info.setText ("Multisampler: its samples on this pad   note " + (proc.getPadNote (i) >= 0 ? noteName (proc.getPadNote (i)) : juce::String ("none")),
+                          juce::dontSendNotification);
+        else if (p.hasCue())
         {
             const int note = proc.getPadNote (i);
             info.setText (timeString (p.cue) + "   " + juce::String (proc.padEnd (i) - p.cue, 2) + " s   "
@@ -432,15 +451,11 @@ void PadInspector::refresh()
     padGain.slider.setValue (p.gainDb, juce::dontSendNotification);
     padPan.slider.setValue (p.pan, juce::dontSendNotification);
     padFilter.slider.setValue (p.filter, juce::dontSendNotification);
-    padAttack.slider.setValue (p.attackMs, juce::dontSendNotification);
-    padRelease.slider.setValue (p.releaseMs, juce::dontSendNotification);
     padKey.slider.setValue (p.keyShift, juce::dontSendNotification);
     padStretch.slider.setValue (p.speed(), juce::dontSendNotification);
     setMixed (padGain, gainMixed);
     setMixed (padPan, panMixed);
     setMixed (padFilter, filterMixed);
-    setMixed (padAttack, attackMixed);
-    setMixed (padRelease, releaseMixed);
     setMixed (padKey, keyMixed);
     setMixed (padStretch, stretchMixed);
 
@@ -470,6 +485,10 @@ void PadInspector::refresh()
     fxBtn.hasEffects = p.fx.active();
     fxBtn.setTooltip (fxMode ? "Back to the pad controls" : "Open this pad's EQ and effects");
     fxBtn.repaint();
+    envBtn.hasEffects = p.ownEnv || p.mods.used();
+    envBtn.setToggleState (envMode, juce::dontSendNotification);
+    envBtn.setTooltip (envMode ? "Back to the pads" : "This pad's amp, filter and pitch envelopes, LFO and random");
+    envBtn.repaint();
     fxDrive.slider.setValue (p.fx.drive, juce::dontSendNotification);
     fxCrush.slider.setValue (p.fx.crush, juce::dontSendNotification);
     fxChorus.slider.setValue (p.fx.chorus, juce::dontSendNotification);
@@ -532,9 +551,13 @@ void PadInspector::setRangeAvailable (bool available)
 void PadInspector::updateContext()
 {
     const bool empty = ! editingSlices;
+    // Reverse, stretch and favourite are a slice's: in the multisampler each sample has its own.
     for (auto* c : std::initializer_list<juce::Component*> { &clearBtn, &favoriteBtn, &padReverse, &speedMode })
-        c->setVisible (! empty && ! fxMode);
-    for (auto* k : { &padGain, &padPan, &padFilter, &padAttack, &padRelease, &padKey, &padStretch })
+        c->setVisible (! empty && ! fxMode && (c == &clearBtn || ! multiSamples));
+    envBtn.setVisible (! empty && ! fxMode);
+    envCaption.setVisible (! empty && ! fxMode);
+    envCaption.setText (envMode ? "BACK" : "ENV", juce::dontSendNotification);
+    for (auto* k : { &padGain, &padPan, &padFilter, &padKey, &padStretch })
     {
         k->label.setVisible (! empty && ! fxMode);
         k->slider.setVisible (! empty && ! fxMode);
@@ -557,13 +580,13 @@ void PadInspector::updateContext()
 
 void PadInspector::layoutKnobs (juce::Rectangle<int> area)
 {
-    const int count = 7;
+    const int count = 5;
     const int perRow = 4;
     const int rows = 2;
     const int kw = area.getWidth() / perRow;
     const int kh = area.getHeight() / rows;
 
-    Knob* knobs[] = { &padGain, &padPan, &padFilter, &padAttack, &padRelease, &padKey, &padStretch };
+    Knob* knobs[] = { &padGain, &padPan, &padFilter, &padKey, &padStretch };
     for (int n = 0; n < count; ++n)
     {
         const int row = n / perRow, col = n % perRow;
@@ -572,8 +595,15 @@ void PadInspector::layoutKnobs (juce::Rectangle<int> area)
         knobs[n]->slider.setBounds (c);
     }
 
-    // The FX button is the eighth cell, next to SPEED and under ATTACK, as big as a knob.
+    // ENV and FX are the last two cells of the second row, as big as a knob.
     placeFxButton (juce::Rectangle<int> (area.getX() + 3 * kw, area.getY() + kh, kw, kh).reduced (2, 0));
+    {
+        auto cell = juce::Rectangle<int> (area.getX() + 2 * kw, area.getY() + kh, kw, kh).reduced (2, 0);
+        envCaption.setBounds (cell.removeFromTop (13));
+        cell.removeFromTop (6);
+        const int side = juce::jmax (24, juce::jmin (cell.getWidth() - 4, cell.getHeight() - 15 - 2));
+        envBtn.setBounds (cell.withSizeKeepingCentre (side, side).withY (cell.getY() + 1));
+    }
 }
 
 void PadInspector::placeFxButton (juce::Rectangle<int> cell)
