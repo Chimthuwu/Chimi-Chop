@@ -128,7 +128,7 @@ More captures (every bank layout, a floating bank, the minimum and expanded wind
 
 ## Install
 
-Grab the latest version from **[Releases](https://github.com/Chimthuwu/ChimChops/releases/latest)**.
+Grab the latest version from **[Releases](https://github.com/Chimthuwu/Chimi-Chop/releases/latest)**.
 
 | Your computer | Download | Formats |
 |---|---|---|
@@ -202,7 +202,9 @@ Linux `~/.local/share` or `$XDG_DATA_HOME`).
 ## Building from source
 
 Needs CMake 3.24+ and a C++17 compiler. JUCE, Signalsmith Stretch and Eigen are downloaded at
-configure time.
+configure time. Windows (VST3 and standalone) and Linux (VST3, LV2 and standalone) are the
+supported platforms; configuring anywhere else stops with an error. The Linux release tarball
+contains the VST3 and LV2 only, as in the install table above.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
