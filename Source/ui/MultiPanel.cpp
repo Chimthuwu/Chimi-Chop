@@ -1229,8 +1229,10 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     };
     setUpToggle (muteBtn, &Zone::mute, "Silence this zone");
     setUpToggle (soloBtn, &Zone::solo, "Hear only soloed zones");
-    for (auto [b, by] : { std::pair<juce::TextButton*, int> { &prevBtn, -1 }, { &nextBtn, 1 } })
+    for (auto entry : { std::pair<juce::TextButton*, int> { &prevBtn, -1 }, { &nextBtn, 1 } })
     {
+        auto* b = entry.first;
+        const int by = entry.second;
         addAndMakeVisible (*b);
         b->setTooltip ("The other samples on the same keys: each has its own start, end, loop and knobs");
         b->onClick = [this, by] { stepStack (by); };

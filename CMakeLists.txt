@@ -200,6 +200,14 @@ target_link_libraries(FlayrChop
 # backend linked too: WebView2 on Windows, webkit2gtk on Linux. The plug-in is covered by the
 # NEEDS_WEB_BROWSER/NEEDS_WEBVIEW2 arguments above; the console tools and tests are not.
 function(flayr_chop_use_browser target)
+    # On Linux JUCE's _juce_link_optional_libraries has already added JUCE_WEB_BROWSER=$<BOOL:...>
+    # (0 for console apps, which carry no JUCE_NEEDS_WEB_BROWSER property): drop that entry so the
+    # definition below is the only one and there is no conflicting macro redefinition.
+    get_target_property(_defs ${target} COMPILE_DEFINITIONS)
+    if(_defs)
+        list(FILTER _defs EXCLUDE REGEX "^JUCE_WEB_BROWSER=")
+        set_target_properties(${target} PROPERTIES COMPILE_DEFINITIONS "${_defs}")
+    endif()
     target_compile_definitions(${target} PRIVATE JUCE_WEB_BROWSER=1)
 
     if(WIN32)
@@ -238,7 +246,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(processor_state_test PRIVATE tests/processor_state_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(processor_state_test PRIVATE Source)
     target_compile_definitions(processor_state_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(processor_state_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -252,7 +260,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
         target_sources(follow_midi_host_test PRIVATE tests/follow_midi_host_test.cpp ${FLAYR_CHOP_SOURCES})
         target_include_directories(follow_midi_host_test PRIVATE Source)
         target_compile_definitions(follow_midi_host_test PRIVATE
-            JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+            JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
             JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(follow_midi_host_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
             signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -265,7 +273,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(hardening_test PRIVATE tests/hardening_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(hardening_test PRIVATE Source)
     target_compile_definitions(hardening_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
         FLAYR_CHOP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     target_link_libraries(hardening_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
@@ -278,7 +286,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(golden_chopper_test PRIVATE tests/golden_chopper_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(golden_chopper_test PRIVATE Source)
     target_compile_definitions(golden_chopper_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(golden_chopper_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -291,7 +299,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(msampler_test PRIVATE tests/msampler_test.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(msampler_test PRIVATE Source)
     target_compile_definitions(msampler_test PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(msampler_test PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -327,7 +335,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_sources(FlayrChopOpenTest PRIVATE tools/opentest.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(FlayrChopOpenTest PRIVATE Source)
     target_compile_definitions(FlayrChopOpenTest PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(FlayrChopOpenTest PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
@@ -344,7 +352,7 @@ if(FLAYR_CHOP_BUILD_TOOLS)
     target_sources(FlayrChopSnapshot PRIVATE tools/snapshot.cpp ${FLAYR_CHOP_SOURCES})
     target_include_directories(FlayrChopSnapshot PRIVATE Source)
     target_compile_definitions(FlayrChopSnapshot PRIVATE
-        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimiChop" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(FlayrChopSnapshot PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})

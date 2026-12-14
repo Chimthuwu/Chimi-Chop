@@ -104,7 +104,7 @@ foreach(_name sample_load state_restore stem_cache)
     target_sources(${_t} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../tests/fuzz/${_t}.cpp" ${FLAYR_CHOP_SOURCES})
     target_include_directories(${_t} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../Source" "${CMAKE_CURRENT_LIST_DIR}/../tests/fuzz")
     target_compile_definitions(${_t} PRIVATE
-        JucePlugin_Name="ChimChops" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0
+        JucePlugin_Name="ChimChops" JucePlugin_VersionString="${PROJECT_VERSION}" JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_FLAC=1 JUCE_MODAL_LOOPS_PERMITTED=1
         FLAYR_CHOP_FIXTURES="${CMAKE_CURRENT_LIST_DIR}/../tests/fixtures")
     target_link_libraries(${_t} PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
