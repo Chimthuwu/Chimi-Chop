@@ -41,8 +41,12 @@ static int failures = 0, checks = 0;
 // GCC defines __SANITIZE_THREAD__ and has no __has_feature. In a TSAN build the operators are
 // left to the runtime and the counting checks sit out (they run unchanged in plain and
 // ASan/UBSan builds, where the overrides link fine); TSAN itself watches the concurrency.
-#if defined(__clang__) && defined(__has_feature) && __has_feature (thread_sanitizer)
-  #define CHOP_MSAMPLER_COUNTING_UNAVAILABLE 1
+// The __has_feature call sits in its own nested #if: older GCC rejects the invocation in a
+// single #if expression even behind defined() guards ("missing binary operator before token").
+#if defined(__clang__) && defined(__has_feature)
+  #if __has_feature (thread_sanitizer)
+    #define CHOP_MSAMPLER_COUNTING_UNAVAILABLE 1
+  #endif
 #endif
 #if defined(__SANITIZE_THREAD__) && __SANITIZE_THREAD__
   #define CHOP_MSAMPLER_COUNTING_UNAVAILABLE 1
