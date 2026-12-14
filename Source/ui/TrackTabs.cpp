@@ -15,31 +15,63 @@ void TrackTabs::refresh()
     repaint();
 }
 
+void TrackTabs::resized()
+{
+    layout();
+}
+
 void TrackTabs::layout()
 {
     const auto infos = proc.getTracks();
+    laidOutCount = (int) infos.size();
     tabs.clear();
+    leftArrow = {};
+    rightArrow = {};
     auto r = getLocalBounds();
-    plus = r.removeFromRight (30).reduced (2, 2);
-    r.removeFromRight (4);
+    plus = r.removeFromRight (trackTabPlusWidth).reduced (2, 2);
+    r.removeFromRight (trackTabStripGap);
     if (infos.empty())
         return;
-    const int each = juce::jlimit (64, 190, r.getWidth() / (int) infos.size());
-    for (const auto& info : infos)
+
+    int selected = -1;
+    for (int i = 0; i < (int) infos.size(); ++i)
+        if (infos[(size_t) i].onScreen)
+            selected = i;
+
+    tabLayout = computeTrackTabLayout (getWidth(), (int) infos.size(), selected, scrollOffset);
+    scrollOffset = tabLayout.firstVisible;
+
+    int x = r.getX();
+    if (tabLayout.scrolling)
     {
-        if (r.getWidth() < 40)
-            break;
+        leftArrow = { x, r.getY(), trackTabArrowWidth, r.getHeight() };
+        x += trackTabArrowWidth;
+    }
+    for (int k = 0; k < tabLayout.visibleCount; ++k)
+    {
         Tab t;
-        t.info = info;
-        t.area = r.removeFromLeft (juce::jmin (each, r.getWidth())).reduced (1, 2);
+        t.info = infos[(size_t) (tabLayout.firstVisible + k)];
+        t.area = juce::Rectangle<int> { x + k * tabLayout.tabWidth, r.getY(), tabLayout.tabWidth, r.getHeight() }.reduced (1, 2);
         t.close = t.area.withLeft (t.area.getRight() - 20).reduced (2, 3);
         tabs.push_back (t);
     }
+    if (tabLayout.scrolling)
+        rightArrow = { x + tabLayout.visibleCount * tabLayout.tabWidth, r.getY(), trackTabArrowWidth, r.getHeight() };
+}
+
+void TrackTabs::scrollBy (int delta)
+{
+    if (! tabLayout.scrolling || delta == 0)
+        return;
+    const int lastFirst = std::max (0, (int) proc.getTracks().size() - tabLayout.visibleCount);
+    scrollOffset = juce::jlimit (0, lastFirst, scrollOffset + delta);
+    layout();
+    repaint();
 }
 
 void TrackTabs::paint (juce::Graphics& g)
 {
-    if ((int) tabs.size() != (int) proc.getTracks().size())
+    if (laidOutCount != (int) proc.getTracks().size())
         layout();
     const auto& theme = proc.theme;
     g.setFont (font (textSmall, true));
@@ -68,6 +100,28 @@ void TrackTabs::paint (juce::Graphics& g)
             g.drawLine ({ c.getBottomLeft(), c.getTopRight() }, 1.4f);
         }
     }
+    if (tabLayout.scrolling)
+    {
+        const bool canLeft = tabLayout.firstVisible > 0;
+        const bool canRight = tabLayout.firstVisible + tabLayout.visibleCount < (int) proc.getTracks().size();
+        auto chevron = [&] (juce::Rectangle<int> area, bool pointingLeft, bool enabled, bool over)
+        {
+            g.setColour (enabled ? (over ? theme.accent() : textMid) : theme.borderSoft());
+            const auto c = area.toFloat().withSizeKeepingCentre (9.0f, 11.0f);
+            if (pointingLeft)
+            {
+                g.drawLine ({ c.getTopRight(), c.getCentre() }, 1.6f);
+                g.drawLine ({ c.getCentre(), c.getBottomRight() }, 1.6f);
+            }
+            else
+            {
+                g.drawLine ({ c.getTopLeft(), c.getCentre() }, 1.6f);
+                g.drawLine ({ c.getCentre(), c.getBottomLeft() }, 1.6f);
+            }
+        };
+        chevron (leftArrow, true, canLeft, hover == -3);
+        chevron (rightArrow, false, canRight, hover == -4);
+    }
     const auto pr = plus.toFloat();
     g.setColour (theme.panelSunken().brighter (hover == -2 ? 0.1f : 0.0f));
     g.fillRoundedRectangle (pr, 5.0f);
@@ -81,25 +135,43 @@ void TrackTabs::paint (juce::Graphics& g)
 
 void TrackTabs::mouseMove (const juce::MouseEvent& e)
 {
-    int now = plus.contains (e.getPosition()) ? -2 : -1;
+    int now = plus.contains (e.getPosition()) ? -2
+        : leftArrow.contains (e.getPosition()) ? -3
+        : rightArrow.contains (e.getPosition()) ? -4
+        : -1;
     for (size_t i = 0; i < tabs.size(); ++i)
         if (tabs[i].area.contains (e.getPosition()))
             now = (int) i;
     if (now != hover)
     {
         hover = now;
+        // A tab squeezed by its neighbours still answers with its full name.
+        setTooltip (now >= 0 && now < (int) tabs.size() ? tabs[(size_t) now].info.name : juce::String());
         repaint();
     }
+}
+
+void TrackTabs::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    if (wheel.deltaY > 0.001f)
+        scrollBy (-1);
+    else if (wheel.deltaY < -0.001f)
+        scrollBy (1);
 }
 
 void TrackTabs::mouseExit (const juce::MouseEvent&)
 {
     hover = -1;
+    setTooltip ({});
     repaint();
 }
 
 void TrackTabs::mouseDown (const juce::MouseEvent& e)
 {
+    if (leftArrow.contains (e.getPosition()))
+        return scrollBy (-1);
+    if (rightArrow.contains (e.getPosition()))
+        return scrollBy (1);
     if (plus.contains (e.getPosition()))
         return showAddMenu();
     for (const auto& t : tabs)

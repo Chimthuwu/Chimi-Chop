@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "Theme.h"
+#include "TrackTabLayout.h"
 
 namespace ui
 {
@@ -13,7 +14,9 @@ public:
     explicit TrackTabs (FlayrChopProcessor&);
 
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void refresh();
@@ -29,10 +32,14 @@ private:
         FlayrChopProcessor::TrackInfo info;
         juce::Rectangle<int> area, close;
     };
-    std::vector<Tab> tabs;
-    juce::Rectangle<int> plus;
-    int hover = -1; // a tab, or -2 the plus
+    std::vector<Tab> tabs; // the visible tabs only, while scrolling
+    juce::Rectangle<int> plus, leftArrow, rightArrow;
+    TrackTabLayout tabLayout;
+    int scrollOffset = 0;
+    int laidOutCount = -1;
+    int hover = -1; // a tab, -2 the plus, -3/-4 the scroll arrows
     void layout();
+    void scrollBy (int delta);
     void showAddMenu();
     void askClose (const FlayrChopProcessor::TrackInfo&);
 
