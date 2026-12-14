@@ -1,8 +1,7 @@
 name: Release
 
 # Pushing a tag like v1.2.0 builds the Windows installer and the Linux package and
-# attaches them to a draft GitHub release. The signed macOS DMG is added from a
-# maintainer's Mac with scripts/release-macos.sh --upload, then the draft is published.
+# attaches them to a draft GitHub release, ready to publish.
 
 on:
   push:

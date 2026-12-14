@@ -5,7 +5,7 @@ and key, chops it onto pads, and lets you play it in any key at any tempo. It sp
 into stems (vocals, drums, bass and more) on your own computer, and every pad can play just the
 stems you want.
 
-**AU and VST3 on macOS, VST3 on Windows, VST3 and LV2 on Linux.**
+**VST3 on Windows, VST3 and LV2 on Linux.**
 
 ![ChimiChop](docs/main.png)
 
@@ -132,14 +132,8 @@ Grab the latest version from **[Releases](https://github.com/Chimthuwu/ChimChops
 
 | Your computer | Download | Formats |
 |---|---|---|
-| Mac (Apple silicon or Intel, macOS 11+) | `ChimiChop-<version>-macOS.dmg` (not published for every release: the signed build needs a Mac, so check the release page) | AU + VST3 |
 | Windows 10/11 (64-bit) | `ChimiChop-<version>-Windows-Setup.exe` (installer) or `ChimiChop-<version>-Windows-Portable.zip` (VST3 + standalone app) | VST3, standalone |
 | Linux (x64) | `ChimiChop-<version>-Linux-x64.tar.gz` | VST3 + LV2 |
-
-### Mac
-1. Open the DMG.
-2. Drag **ChimiChop.component** onto **Drag AU here** and **ChimiChop.vst3** onto **Drag VST3 here**.
-3. Restart your DAW. ChimiChop is an instrument: load it on a software instrument / MIDI track.
 
 ### Windows
 Run the installer. It puts the plug-in in `C:\Program Files\Common Files\VST3`.
@@ -160,9 +154,9 @@ project doesn't separate again.
 ## Using it
 
 1. Drag a track onto the plug-in (or press **LOAD**). WAV, AIFF, FLAC and MP3 work on every
-   platform, from Finder or from your DAW's browser. Formats the operating system or the build can
-   decode load too (M4A/AAC on macOS, WMA on Windows, Ogg Vorbis where its decoder is built in);
-   the file chooser lists exactly what this machine can read.
+   platform, from your file browser or your DAW's browser. Formats the operating system or the build
+   can decode load too (WMA on Windows, Ogg Vorbis where its decoder is built in); the file chooser
+   lists exactly what this machine can read.
 2. **Create slices:** select an empty pad and use **Create Slice at Playhead**. While the track
    plays, MIDI hits on empty pads still drop cues and **SNAP** can move a late tap back to its
    transient. **AUTO-CHOP** also offers beat, bar, random, and transient-based slicing.
@@ -200,10 +194,9 @@ automatically when a project loads; drop them on the plug-in to relink.
 `Music/ChimChops/Samples` stay until you delete them, and on Windows and Linux (no clones) each one
 takes the full size of the sample. Projects store the copy's path, whose name is a SHA-256 checksum
 of the audio. Delete the folder whenever you like: projects whose original files are still in
-place just make a new copy the next time they load. Separated stems are cached per sample (macOS
-`~/Library/Application Support/ChimChops/stems`, Windows `%APPDATA%\ChimChops\stems`, Linux
-`~/.config/ChimChops/stems`) and can be deleted the same way: stems are separated again when needed.
-The stem model is in `ChimChops/models` (macOS `~/Library/Application Support`, Windows `%APPDATA%`,
+place just make a new copy the next time they load. Separated stems are cached per sample (Windows
+`%APPDATA%\ChimChops\stems`, Linux `~/.config/ChimChops/stems`) and can be deleted the same way:
+stems are separated again when needed. The stem model is in `ChimChops/models` (Windows `%APPDATA%`,
 Linux `~/.local/share` or `$XDG_DATA_HOME`).
 
 ## Building from source

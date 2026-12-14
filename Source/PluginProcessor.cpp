@@ -1123,7 +1123,8 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         cursor = at;
         const auto msg = meta.getMessage();
 
-        // AU's legacy MIDI callback hands over raw bytes, so a note number can be up to 255.
+        // A host can hand over raw bytes, so a note number can be up to 255; ignore anything the
+        // held[] table cannot index.
         if ((msg.isNoteOn() || msg.isNoteOff()) && ! juce::isPositiveAndBelow (msg.getNoteNumber(), (int) held.size()))
             continue;
 
@@ -2587,9 +2588,6 @@ void FlayrChopProcessor::separateStems()
     auto modelPath = stems::defaultModelPath();
     if (modelPath.empty()) // no HOME / APPDATA in the host's environment: ask the OS instead
         modelPath = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-#if JUCE_MAC
-                        .getChildFile ("Application Support")
-#endif
                         .getChildFile ("ChimChops/models")
                         .getChildFile (stems::defaultModelFileName())
                         .getFullPathName()

@@ -7,9 +7,9 @@
 #   fuzz_model_parser   the stem model's header/tensor parser (checksum bypassed in the harness only)
 #   fuzz_stem_cache     the on-disk stem cache (stems.txt + FLAC stems) through loadCachedStems
 #
-# Engine: libFuzzer when the compiler has it (clang on Linux, Homebrew/upstream LLVM on macOS),
-# otherwise tests/fuzz/FuzzDriver.cpp, a coverage-guided mutator built on SanitizerCoverage (Apple
-# clang ships no libFuzzer). Either way the targets run with ASan + UBSan. scripts/fuzz.sh runs them.
+# Engine: libFuzzer when the compiler has it (clang on Linux), otherwise
+# tests/fuzz/FuzzDriver.cpp, a coverage-guided mutator built on SanitizerCoverage. Either way
+# the targets run with ASan + UBSan. scripts/fuzz.sh runs them.
 
 include_guard(GLOBAL)
 
@@ -66,11 +66,7 @@ endif()
 function(_flayr_chop_fuzz_setup target)
     target_compile_options(${target} PRIVATE ${_fuzz_compile})
     target_link_options(${target} PRIVATE ${_fuzz_link})
-    if(APPLE)
-        set_target_properties(${target} PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
-    endif()
     if(TARGET flayr_chop_fuzz_driver)
-        set_target_properties(flayr_chop_fuzz_driver PROPERTIES OSX_ARCHITECTURES "${CMAKE_HOST_SYSTEM_PROCESSOR}")
         get_target_property(_type ${target} TYPE)
         if(_type STREQUAL "EXECUTABLE")
             # Whole archive is not needed: FuzzDriver.cpp defines main, so the linker always pulls it in.

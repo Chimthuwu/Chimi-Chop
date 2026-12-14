@@ -79,7 +79,6 @@ juce::PropertiesFile::Options uiPreferences (const juce::String& name)
     options.applicationName = name;
     options.folderName = "ChimChops";
     options.filenameSuffix = ".settings";
-    options.osxLibrarySubFolder = "Application Support";
     return options;
 }
 

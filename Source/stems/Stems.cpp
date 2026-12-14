@@ -35,13 +35,6 @@
 #include <pwd.h>    // getpwuid
 #include <unistd.h> // sysconf, getuid
 #endif
-#if defined(__APPLE__)
-#include <sys/sysctl.h>
-#if defined(EIGEN_USE_BLAS) && __has_include(<vecLib/thread_api.h>)
-#include <vecLib/thread_api.h>
-#define FLAYR_STEMS_HAS_BLAS_THREADING 1
-#endif
-#endif
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <xmmintrin.h>
 #endif
@@ -51,9 +44,6 @@ namespace chop::stems {
 namespace {
 
 constexpr int kModelRate = demucscpp::SUPPORTED_SAMPLE_RATE; // 44100
-
-// Default worker cap on Apple silicon (see defaultThreadCount()).
-constexpr int kAppleMaxWorkers = 4;
 
 // Where the default model is downloaded from. Change this one constant to
 // point at a mirror (for example a GitHub release asset); the file must keep
@@ -106,17 +96,6 @@ std::string fromPath(const std::filesystem::path& p)
     return p.u8string();
 #else
     return p.string();
-#endif
-}
-
-// We parallelize across segments, so each worker asks Accelerate for
-// single-threaded GEMMs (per-thread setting, macOS 15+; older systems keep
-// Accelerate's default and simply oversubscribe a little).
-void configureBlasForWorker()
-{
-#if defined(FLAYR_STEMS_HAS_BLAS_THREADING)
-    if (__builtin_available(macOS 15.0, *))
-        BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
 #endif
 }
 
@@ -586,7 +565,6 @@ private:
     void worker(int index)
     {
         enableFlushToZero();
-        configureBlasForWorker();
         void* w = nullptr;
         try {
             w = engine_.createWorker(segment_, nbSources_);
@@ -694,11 +672,7 @@ private:
 unsigned long long physicalRam()
 {
     unsigned long long ram = 0;
-#if defined(__APPLE__)
-    size_t len = sizeof(ram);
-    if (sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) != 0)
-        ram = 0;
-#elif defined(_WIN32)
+#if defined(_WIN32)
     MEMORYSTATUSEX status;
     status.dwLength = sizeof(status);
     if (GlobalMemoryStatusEx(&status))
@@ -835,14 +809,10 @@ std::string defaultModelPath()
     if (home.empty() || !home.is_absolute())
         if (const passwd* pw = getpwuid(getuid()); pw && pw->pw_dir && *pw->pw_dir)
             home = pw->pw_dir;
-#if defined(__APPLE__)
-    base = home / "Library" / "Application Support" / "ChimChops" / "models";
-#else
     if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg && std::filesystem::path(xdg).is_absolute())
         base = std::filesystem::path(xdg) / "ChimChops" / "models";
     else
         base = home / ".local" / "share" / "ChimChops" / "models";
-#endif
     if (!base.is_absolute())
         return {};
 #endif
@@ -864,18 +834,9 @@ bool modelAvailable(const std::string& path)
 int defaultThreadCount()
 {
     // Each worker holds about 0.3-0.5 GB at peak; keep all workers within a
-    // quarter of physical RAM (macOS, Windows and Linux alike).
+    // quarter of physical RAM (Windows and Linux alike).
     const unsigned long long ram = physicalRam();
     int cores = 0;
-#if defined(__APPLE__)
-    // On Apple silicon the GEMMs run on the P cluster's shared matrix unit,
-    // so past a few workers extra threads mostly wait for it while memory
-    // keeps growing (measured on an M3 Pro).
-    int perf = 0;
-    size_t len = sizeof(perf);
-    if (sysctlbyname("hw.perflevel0.physicalcpu", &perf, &len, nullptr, 0) == 0 && perf > 0)
-        cores = std::min(perf, kAppleMaxWorkers);
-#endif
     if (cores <= 0) {
         const unsigned hc = std::thread::hardware_concurrency();
         cores = hc == 0 ? 4 : (int)(hc > 4 ? hc / 2 : hc); // assume SMT

@@ -1,6 +1,6 @@
 Chimi Chop 1.3.0
 
-New name, new workspace, and a lot more to play with. Download the Windows installer or the portable zip below; the Linux package is attached too. (A signed macOS build needs a Mac and is not part of this release.)
+New name, new workspace, and a lot more to play with. Download the Windows installer or the portable zip below; the Linux package is attached too.
 
 - **Chimi Chop.** The plug-in and standalone app are now called ChimiChop (`ChimiChop.vst3`, `ChimiChop.exe`). Data folders keep their names, so your samples, stems, projects and settings are untouched. An older `ChimChops.vst3` install is separate: uninstall it, or remove it from your VST3 folder.
 - **Per-pad FX.** Press **FX** in the pad inspector: the knobs swap for drive, bitcrush, chorus, delay and reverb, and the pad grid swaps for a 5-band parametric EQ you drag as a curve. The button becomes a return arrow to go back.

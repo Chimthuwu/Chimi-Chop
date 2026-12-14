@@ -20,7 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS (AU + VST3), os: macos-15 }
           - { name: Windows (VST3), os: windows-2022 }
           - { name: Linux (VST3 + LV2), os: ubuntu-22.04 }
     steps:
@@ -51,7 +50,6 @@ jobs:
         with:
           name: FlayrChop-${{ runner.os }}
           path: |
-            build/FlayrChop_artefacts/Release/AU
             build/FlayrChop_artefacts/Release/VST3
             build/FlayrChop_artefacts/Release/LV2
           if-no-files-found: error

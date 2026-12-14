@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS")
-set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
-
 project(FlayrChop VERSION 1.3.0)
+
+# Supported platforms: Windows (VST3, Standalone) and Linux (VST3, LV2, Standalone) only.
+if(NOT WIN32 AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "ChimiChop supports Windows and Linux only; detected ${CMAKE_SYSTEM_NAME}. macOS is not supported.")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +28,7 @@ include(FetchContent)
 #  wrapper-state-checks: unchecked types and sizes in the AU and LV2 state paths.
 #  base64-declared-size: base64 decoding allocated whatever size the text claimed.
 #  mp3-intensity-stereo: an out-of-bounds write in the MP3 decoder.
-#  caf-metadata-loops: endless loops in the CAF metadata reader (macOS).
+#  caf-metadata-loops: endless loops in the CAF metadata reader.
 #  audio-chunk-sizes: WAV/AIFF metadata chunks allocated whatever size their header claimed.
 #  aiff-cate-overread: a heap over-read in the AIFF 'cate' chunk reader.
 #  wav-no-xml-metadata: WAV iXML/axml metadata is never parsed.
@@ -97,12 +99,12 @@ endforeach()
 
 include(cmake/Stems.cmake)
 
-if(APPLE)
-    set(FLAYR_CHOP_FORMATS AU VST3)
-elseif(WIN32)
+if(WIN32)
     set(FLAYR_CHOP_FORMATS VST3 Standalone)
-else()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(FLAYR_CHOP_FORMATS VST3 LV2 Standalone)
+else()
+    message(FATAL_ERROR "ChimiChop supports Windows and Linux only; detected ${CMAKE_SYSTEM_NAME}.")
 endif()
 
 juce_add_plugin(FlayrChop
@@ -120,7 +122,6 @@ juce_add_plugin(FlayrChop
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    AU_MAIN_TYPE kAudioUnitType_MusicDevice
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     NEEDS_WEB_BROWSER TRUE
     NEEDS_WEBVIEW2 TRUE
@@ -210,7 +211,7 @@ function(flayr_chop_use_browser target)
         endif()
 
         target_link_libraries(${target} PRIVATE juce::juce_webview2)
-    elseif(UNIX AND NOT APPLE)
+    elseif(UNIX)
         target_link_libraries(${target} PRIVATE juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)
     endif()
 endfunction()
@@ -240,7 +241,7 @@ if(FLAYR_CHOP_BUILD_TESTS)
 
     # Follow MIDI with the editor open, as a host sends notes (issue #7). It builds the editor and
     # clicks a pad, so it runs in the desktop build jobs.
-    if(APPLE OR WIN32)
+    if(WIN32)
         juce_add_console_app(follow_midi_host_test PRODUCT_NAME "follow_midi_host_test")
         target_sources(follow_midi_host_test PRIVATE tests/follow_midi_host_test.cpp ${FLAYR_CHOP_SOURCES})
         target_include_directories(follow_midi_host_test PRIVATE Source)
@@ -302,18 +303,6 @@ if(FLAYR_CHOP_BUILD_TESTS)
         juce::juce_events juce::juce_recommended_config_flags signalsmith-stretch ${FLAYR_CHOP_STEMS_TARGET})
     add_test(NAME msampler_engine_test COMMAND msampler_engine_test)
 
-    # The release script's checks of CI-built release files and of the draft after upload, against a
-    # fake gh (pass and fail-closed cases).
-    find_program(FLAYR_CHOP_BASH bash)
-    if(FLAYR_CHOP_BASH AND NOT WIN32)
-        add_test(NAME release_verify_test
-                 COMMAND ${FLAYR_CHOP_BASH} tests/release_verify_test.sh
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        add_test(NAME release_upload_test
-                 COMMAND ${FLAYR_CHOP_BASH} tests/release_upload_test.sh
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    endif()
-
     # The built VST3 loaded by a host: crafted states through JUCE's VST3 wrapper (see the test).
     if(TARGET FlayrChop_VST3)
         juce_add_console_app(vst3_wrapper_test PRODUCT_NAME "vst3_wrapper_test")
@@ -354,13 +343,4 @@ if(FLAYR_CHOP_BUILD_TOOLS)
     target_link_libraries(FlayrChopSnapshot PRIVATE juce::juce_audio_utils juce::juce_cryptography juce::juce_recommended_config_flags
         signalsmith-stretch ChimChopsAssets ${FLAYR_CHOP_STEMS_TARGET})
     flayr_chop_use_browser(FlayrChopSnapshot)
-
-    # A tiny real-window host for checking the editor as a DAW shows it. tools/minihost.cpp uses
-    # CoreGraphics window capture, so it is a macOS development tool only.
-    if(APPLE)
-        juce_add_gui_app(FlayrChopMiniHost PRODUCT_NAME "FlayrChopMiniHost")
-        target_sources(FlayrChopMiniHost PRIVATE tools/minihost.cpp)
-        target_compile_definitions(FlayrChopMiniHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0)
-        target_link_libraries(FlayrChopMiniHost PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
-    endif()
 endif()

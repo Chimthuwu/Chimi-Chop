@@ -50,9 +50,8 @@ Audio quality bugs and crashes that need no untrusted input are regular bugs: pl
   not the audio).
 - **Files it writes:** a copy of each sample you load in `Music/ChimChops/Samples` (so projects
   reopen in sandboxed hosts; see the README for clearing it); the stem model
-  (`ChimChops/models` in `~/Library/Application Support` on macOS, `%APPDATA%` on Windows,
-  `~/.local/share` on Linux) and a per-track stem cache (`ChimChops/stems` in
-  `~/Library/Application Support`, `%APPDATA%`, or `~/.config` on Linux); WAV files you export; and
+  (`ChimChops/models` in `%APPDATA%` on Windows, `~/.local/share` on Linux) and a per-track stem
+  cache (`ChimChops/stems` in `%APPDATA%`, or `~/.config` on Linux); WAV files you export; and
   slices you drag out of the plug-in, saved in `Music/ChimChops/Slices`. Deleting any of these
   ChimiChop folders is always safe.
 - **No elevated privileges.** The plug-in runs with your DAW's permissions. The installers only copy the plug-in into the standard plug-in folders.
@@ -60,27 +59,17 @@ Audio quality bugs and crashes that need no untrusted input are regular bugs: pl
 
 ## Verifying your download
 
-Every release includes `SHA256SUMS.txt`. Check your file against it:
+GitHub records a SHA-256 digest for every release asset. Check your file against it:
 
 ```sh
-shasum -a 256 ChimiChop-*-macOS.dmg                    # macOS
 certutil -hashfile ChimiChop-*-Windows-Setup.exe SHA256  # Windows
 sha256sum ChimiChop-*-Linux-x64.tar.gz                   # Linux
 ```
 
-**macOS:** the DMG and plug-ins are signed with Flayr Labs' Apple Developer ID (team `NRNU83UJ68`) and notarized by Apple. To check:
-
-```sh
-spctl --assess --type open --context context:primary-signature -v FlayrChop-*-macOS.dmg
-codesign -dv --verbose=2 "/Library/Audio/Plug-Ins/Components/ChimChops.component"
-```
-
-You should see `Notarized Developer ID` and `Developer ID Application: Flayr Labs LLC (NRNU83UJ68)`.
-
 **Windows and Linux:** these files are built from the tagged source by GitHub Actions, in public, and carry a signed build provenance attestation. With the [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify ChimiChop-*-Windows-Setup.exe --repo Chimthuwu/ChimChops
+gh attestation verify ChimiChop-*-Windows-Setup.exe --repo Chimthuwu/Chimi-Chop
 ```
 
 The Windows installer isn't Authenticode-signed yet, so Windows SmartScreen may warn about it.

@@ -4,7 +4,7 @@
 // Engine: Demucs v4 "Hybrid Transformer" (htdemucs) by Meta AI Research,
 // run through a vendored and speed-optimized copy of sevagh/demucs.cpp
 // (Source/stems/third_party/demucs.cpp, MIT) on Eigen (MPL2). Fully local,
-// no Python, no dylibs. macOS uses the system Accelerate framework for GEMM.
+// no Python, no dylibs.
 // Local changes to the vendored code (marked "Flayr Chop:"): GEMM-friendly
 // conv/norm/softmax kernels, shuffle-free channel-first layouts, cache-blocked
 // attention / feed-forward / DConv, vDSP FFTs on Apple (each change kept
@@ -75,7 +75,6 @@ bool separate(const float* left, const float* right, int numSamples, double samp
               const std::function<bool(float)>& progress, int numThreads, std::string* error,
               const std::function<void(int startSample, int endSample)>& onSegmentReady);
 
-// macOS:   ~/Library/Application Support/Flayr Chop/models/ggml-model-htdemucs-4s-f16.bin
 // Windows: %APPDATA%\Flayr Chop\models\ggml-model-htdemucs-4s-f16.bin
 // Linux:   $XDG_DATA_HOME or ~/.local/share/Flayr Chop/models/ggml-model-htdemucs-4s-f16.bin
 // Always absolute; empty if no home folder can be found (never a relative path).

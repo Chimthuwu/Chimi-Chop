@@ -14,7 +14,7 @@ class FlayrChopProcessor;
 namespace ui
 {
 // The Internet Archive side of the source bar. It stands in for the waveform while a recording is
-// picked: a real embedded browser (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux)
+// picked: a real embedded browser (WebView2 on Windows, WebKitGTK on Linux)
 // browsing archive.org, with one button that turns the current item's audio into a sample.
 //
 // The grab is: read the item's metadata on a worker, download its best audio file, then let the

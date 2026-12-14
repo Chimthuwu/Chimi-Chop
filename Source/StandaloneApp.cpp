@@ -143,7 +143,6 @@ public:
 #else
         options.filenameSuffix = ".settings";
 #endif
-        options.osxLibrarySubFolder = "Application Support";
        #if JUCE_LINUX || JUCE_BSD
         options.folderName = "~/.config";
        #else

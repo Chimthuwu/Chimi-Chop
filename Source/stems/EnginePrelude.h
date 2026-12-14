@@ -114,11 +114,3 @@
 #include <x86intrin.h>
 #endif
 #endif
-#if defined(__APPLE__)
-#include <Availability.h>
-#include <TargetConditionals.h>
-#if defined(EIGEN_USE_BLAS)
-#include <vecLib/vDSP.h>
-#include <vecLib/vForce.h>
-#endif
-#endif
