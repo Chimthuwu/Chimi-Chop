@@ -34,9 +34,23 @@ static int failures = 0, checks = 0;
         }                                                   \
     } while (0)
 
-// Counts what the engine allocates or frees on this thread.
+// Counts what the engine allocates or frees on this thread. ThreadSanitizer provides its own
+// operator new/delete (libclang_rt.tsan_cxx), so defining ours fails to link in that build.
+// Detect TSAN per compiler: Clang does not define __SANITIZE_THREAD__ (verified: clang 21
+// leaves it undefined under -fsanitize=thread) but answers __has_feature(thread_sanitizer);
+// GCC defines __SANITIZE_THREAD__ and has no __has_feature. In a TSAN build the operators are
+// left to the runtime and the counting checks sit out (they run unchanged in plain and
+// ASan/UBSan builds, where the overrides link fine); TSAN itself watches the concurrency.
+#if defined(__clang__) && defined(__has_feature) && __has_feature (thread_sanitizer)
+  #define CHOP_MSAMPLER_COUNTING_UNAVAILABLE 1
+#endif
+#if defined(__SANITIZE_THREAD__) && __SANITIZE_THREAD__
+  #define CHOP_MSAMPLER_COUNTING_UNAVAILABLE 1
+#endif
+
 static thread_local bool counting = false;
 static std::atomic<int> allocations { 0 };
+#if ! defined(CHOP_MSAMPLER_COUNTING_UNAVAILABLE)
 void* operator new (std::size_t n)
 {
     if (counting)
@@ -52,6 +66,7 @@ void operator delete (void* p) noexcept
     std::free (p);
 }
 void operator delete (void* p, std::size_t) noexcept { operator delete (p); }
+#endif
 
 namespace
 {
@@ -1145,7 +1160,12 @@ int main (int argc, char** argv)
     }
     std::printf ("-- editWhileHolding\n");
     editWhileHolding (argc > 1 ? std::atoi (argv[1]) : 20000);
+#if defined(CHOP_MSAMPLER_COUNTING_UNAVAILABLE)
+    (void) allocations.load(); // nothing is counted in this build; see the note above the overrides
+    std::printf ("-- allocation counting unavailable under ThreadSanitizer (covered by plain and ASan/UBSan builds)\n");
+#else
     CHECK (allocations == 0, "%d allocations or frees on the audio path", allocations.load());
+#endif
     dir.deleteRecursively();
     std::printf ("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
