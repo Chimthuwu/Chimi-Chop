@@ -1,5 +1,6 @@
 #include "MultiPanel.h"
 #include "PadGrid.h"
+#include "WaveEdit.h"
 
 using namespace chop;
 
@@ -849,7 +850,7 @@ class MultiPanel::Wave : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit Wave (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half: its dot sets the crossfade, Alt-drag moves all of it. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
+        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half: its dot sets the crossfade, Alt-drag moves all of it. Points land on zero crossings; Ctrl-drag moves them slowly. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
     }
 
     void paint (juce::Graphics& g) override
@@ -973,6 +974,7 @@ public:
             owner.checkpoint();
         viewLenFrom = viewLen;
         grabbed = viewStart + e.position.x * viewLen / juce::jmax (1, getWidth());
+        grabbedFrame = (int64_t) std::llround (grabbed);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -992,7 +994,17 @@ public:
             return;
         }
         auto z = *shown;
-        const auto at = juce::jlimit<int64_t> (0, frames, (int64_t) (viewStart + e.position.x * viewLen / juce::jmax (1, getWidth())));
+        const auto audio = owner.instrument().getAudio (shown->asset);
+        if (audio == nullptr)
+            return;
+        // Ctrl/Cmd slows the drag to a tenth, for landing a point exactly; edit points then
+        // snap to the nearest zero crossing, so loops and trims do not click.
+        const double raw = viewStart + e.position.x * viewLen / juce::jmax (1, getWidth());
+        const double fine = e.mods.isCtrlDown() || e.mods.isCommandDown() ? grabbed + (raw - grabbed) * 0.1 : raw;
+        const int64_t atRaw = juce::jlimit<int64_t> (0, frames, (int64_t) std::llround (fine));
+        const int64_t window = juce::jlimit<int64_t> (32, 4096, (int64_t) (viewLen / 200.0));
+        const auto& pcm = audio->decoded->pcm;
+        const int64_t at = snapToZeroCrossing (pcm.left(), pcm.right(), frames, atRaw, window);
         const int64_t gap = juce::jmin<int64_t> (ms::kMinLoopFrames, frames);
         const auto end = endOf (z), loopEnd = loopEndOf (z);
         if (handle == start) z.start = juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, end - gap), at);
@@ -1011,13 +1023,20 @@ public:
         if (handle == loopFade)
         {
             const double seam = (double) (z.reverse ? z.loopStart : loopEnd), most = ms::loopFade (outsideOf (z), (double) (loopEnd - z.loopStart), 1.0).frames;
-            z.loopFade = (float) juce::jlimit (0.0, 1.0, (z.reverse ? (double) at - seam : seam - (double) at) / juce::jmax (1.0, most));
+            z.loopFade = (float) juce::jlimit (0.0, 1.0, (z.reverse ? (double) atRaw - seam : seam - (double) atRaw) / juce::jmax (1.0, most));
         }
         if (handle == loopMove)
         {
             const auto length = loopWas.second - loopWas.first;
-            const auto by = (int64_t) (viewStart + e.position.x * viewLen / juce::jmax (1, getWidth()) - grabbed);
-            z.loopStart = juce::jlimit<int64_t> (z.start, juce::jmax<int64_t> (z.start, end - length), loopWas.first + by);
+            const auto by = atRaw - grabbedFrame;
+            const int64_t hi = juce::jmax<int64_t> (z.start, end - length);
+            const int64_t wanted = loopWas.first + by;
+            z.loopStart = juce::jlimit<int64_t> (z.start, hi, wanted);
+            // Snap only a position the user actually reached: one stopped by the clamp (the
+            // loop's end landing exactly on the sample's end, say) stays exactly there.
+            if (z.loopStart == wanted)
+                z.loopStart = juce::jlimit<int64_t> (z.start, hi,
+                                                     snapToZeroCrossing (pcm.left(), pcm.right(), frames, z.loopStart, window));
             z.loopEnd = z.loopStart + length >= end ? -1 : z.loopStart + length;
         }
         owner.setZones ({ z });
@@ -1152,6 +1171,7 @@ private:
     Id shownAsset = 0, shownZone = 0;
     int64_t frames = 0;
     double viewStart = 0.0, viewLen = 1.0, viewLenFrom = 1.0, grabbed = 0.0;
+    int64_t grabbedFrame = 0;
     Handle handle = none;
     std::pair<int64_t, int64_t> loopWas;
     std::vector<float> heads; // frames
