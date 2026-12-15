@@ -80,6 +80,7 @@ private:
     };
 
     chop::ms::Instrument& instrument() const { return proc.getMultisampler(); }
+    Id auditioningId = 0; // the zone being previewed on its own, or 0
     const Zone* primary() const; // the zone whose values are shown
     void importPaths (const juce::StringArray& paths, int key);
     void askJoin (const juce::StringArray& paths, Id target, int key);
@@ -114,6 +115,8 @@ private:
                   std::function<double (const Zone&)>, std::function<void (Zone&, double)>, const juce::String& tip);
     void setUpKnob (Knob&, const juce::String& name);
     void focusEditor(); // so that the keyboard shortcuts work after a click
+    void auditionZone (Id); // double-click: hear this zone on its own; again to stop
+    void stopAudition();
     void play (int note, int velocity);
     void padsChanged();
     void followPadSelection();

@@ -446,6 +446,46 @@ void roundRobin()
 }
 
 //==============================================================================
+void audition()
+{
+    Rig t;
+    t.marked(); // A: 0.01, layered with B
+    t.marked(); // B: 0.02, same range, always plays with A
+    t.marked().roundRobin = 7; // C: 0.04
+    t.marked().roundRobin = 7; // D: 0.08, takes turns with C
+    t.publish();
+    const float a = 0.01f, b = 0.02f, c = 0.04f, d = 0.08f;
+    const Id idA = t.model.zones[0].id, idB = t.model.zones[1].id, idC = t.model.zones[2].id, idD = t.model.zones[3].id;
+    auto hear = [&] (Id id, int velocity = 100) {
+        t.block (0, [&] { t.player.noteOnZone (id, velocity); });
+        const float v = t.steady();
+        t.block (0, [&] { t.player.stopAudition(); });
+        t.silence();
+        return v;
+    };
+    const float audA = hear (idA);
+    CHECK (near (audA, a), "audition A alone: %f, not %f", audA, a);
+    CHECK (near (hear (idB), b), "audition B alone (not the layer sum)");
+    CHECK (near (t.play (50), a + b + c), "a real note plays both layers and the first round-robin member");
+    CHECK (near (hear (idD), d), "audition D, the member rotation would skip");
+    CHECK (near (hear (idD), d), "audition D again: auditions do not advance the rotation");
+    CHECK (near (t.play (50), a + b + d), "rotation resumes at D after the auditions (they do not count as plays)");
+    CHECK (near (hear (9999), 0.0f, 1e-4f), "an unknown zone is silent");
+
+    t.block (0, [&] { t.player.noteOnZone (idC, 100); });
+    CHECK (near (t.steady(), c), "C sounding");
+    t.block (0, [&] { t.player.stopAudition(); });
+    t.run (24000); // 0.5 s at 48 kHz, ten default releases
+    CHECK (std::abs (t.l.back()) < 1e-3f, "a stopped preview decays away: %f", t.l.back());
+
+    t.block (0, [&] { t.player.noteOnZone (idA, 100); });
+    t.run (4800);
+    t.block (0, [&] { t.player.noteOnZone (idB, 100); });
+    CHECK (near (t.steady(), b), "a new audition replaces the old one");
+    t.silence();
+}
+
+//==============================================================================
 void pitch()
 {
     auto tone = [] (double hz, double rate) {
@@ -1154,7 +1194,7 @@ int main (int argc, char** argv)
     dir = juce::File::createTempFile ("flayr-chop-engine");
     dir.createDirectory();
     chop::setSampleLibraryFolderForTests (dir.getChildFile ("Samples"));
-    const std::pair<const char*, void (*)()> tests[] = { { "mapping", mapping }, { "crossfades", crossfades }, { "roundRobin", roundRobin }, { "pitch", pitch },
+    const std::pair<const char*, void (*)()> tests[] = { { "mapping", mapping }, { "crossfades", crossfades }, { "roundRobin", roundRobin }, { "audition", audition }, { "pitch", pitch },
                                                          { "quality", quality }, { "ranges", ranges }, { "envelope", envelope }, { "ledger", ledger },
                                                          { "stealing", stealing }, { "torture", torture } };
     for (const auto& [name, test] : tests)

@@ -834,12 +834,21 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                                : juce::MidiMessage::noteOff (1, uiNotes[(size_t) (scope.startIndex2 + i)].first),
                            0);
     }
+    std::array<std::pair<chop::ms::Id, int>, 256> pendingAuditions {};
+    int numPendingAuditions = 0;
     {
         // On a channel the host's notes rarely use, so the two don't release each other.
+        // Auditions (zone set) are not notes: they are held aside and dispatched to the player
+        // between its begin() and end() below.
         const auto scope = uiMultiFifo.read (uiMultiFifo.getNumReady());
         auto add = [&] (int index) {
-            const auto [note, velocity] = uiMultiNotes[(size_t) index];
-            if (playingEngine == chop::ms::Engine::Multisampler)
+            const auto [note, velocity, zone] = uiMultiNotes[(size_t) index];
+            if (zone != 0)
+            {
+                if (numPendingAuditions < (int) pendingAuditions.size())
+                    pendingAuditions[(size_t) numPendingAuditions++] = { zone, velocity };
+            }
+            else if (playingEngine == chop::ms::Engine::Multisampler)
                 multiMidi.addEvent (velocity > 0 ? juce::MidiMessage::noteOn (16, note, (juce::uint8) velocity)
                                                  : juce::MidiMessage::noteOff (16, note), 0);
         };
@@ -906,6 +915,17 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         const Context& context;
     } chopLink (sampler, chopContext);
     multiPlayer.begin (multisampler.snapshots(), multiControls, multi ? &chopLink : nullptr);
+    for (int i = 0; i < numPendingAuditions; ++i)
+    {
+        const auto [zone, velocity] = pendingAuditions[(size_t) i];
+        if (velocity > 0)
+        {
+            if (multi)
+                multiPlayer.noteOnZone (zone, velocity);
+        }
+        else
+            multiPlayer.stopAudition(); // stops even with the chopper selected, so no preview can hang
+    }
     sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape,
                               multiControls.select, multiControls.live, multiControls.bendRange);
 
@@ -1391,7 +1411,16 @@ void FlayrChopProcessor::triggerMultiFromUI (int note, int velocity)
         return;
     const auto scope = uiMultiFifo.write (1);
     if (scope.blockSize1 + scope.blockSize2 > 0)
-        uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { note, juce::jlimit (0, 127, velocity) };
+        uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { note, juce::jlimit (0, 127, velocity), 0 };
+}
+
+void FlayrChopProcessor::triggerMultiAudition (chop::ms::Id zone, int velocity)
+{
+    if (zone == 0)
+        return;
+    const auto scope = uiMultiFifo.write (1);
+    if (scope.blockSize1 + scope.blockSize2 > 0)
+        uiMultiNotes[(size_t) (scope.blockSize1 > 0 ? scope.startIndex1 : scope.startIndex2)] = { 0, juce::jlimit (0, 127, velocity), zone };
 }
 
 bool FlayrChopProcessor::padPlaysMulti (int pad) const

@@ -189,6 +189,62 @@ public:
                 release (t);
     }
 
+    // The editor auditioning one zone on its own: exactly that zone sounds (whatever layering,
+    // round robin or Select would pick for its root note), at its own pitch and settings, until
+    // stopAudition() or the next audition. It stands outside the ledger (trigger 0, which no
+    // note-off can match), on no channel, not live for Select and without glide from the last
+    // played note; steals and all-notes-off still apply to it like any voice. Mutes and solos do
+    // not silence a preview: hearing the zone is the point.
+    void noteOnZone (Id zoneId, int velocity)
+    {
+        stopAudition();
+        if (snapshot == nullptr || zoneId == 0)
+            return;
+        const PlayZone* found = nullptr;
+        for (const auto& z : snapshot->zones)
+            if (z.id == zoneId)
+            {
+                found = &z;
+                break;
+            }
+        if (found == nullptr || found->audio == nullptr)
+            return;
+        const int savedGlideFrom = glideFrom;
+        glideFrom = -1; // a preview sounds at its own pitch, not gliding from the last played note
+        while (limit - sounding < 1)
+            steal();
+        for (int i = 0; i < (int) voices.size(); ++i)
+        {
+            auto& v = voices[(size_t) i];
+            if (v.active())
+                continue;
+            Resolved::Item item;
+            item.zone = found;
+            item.weight = 1.0f;
+            item.base = 1.0f;
+            start (v, item, found->root, 16, std::min (127, std::max (1, velocity)), 0);
+            v.audition = true;
+            v.live = false;
+            setTarget (v, *found); // start() already set the targets inaudibly if the zone is muted
+            v.gainL = v.targetL;
+            v.gainR = v.targetR;
+            auditionVoice = i;
+            break;
+        }
+        glideFrom = savedGlideFrom;
+    }
+
+    void stopAudition()
+    {
+        if (auditionVoice >= 0 && auditionVoice < (int) voices.size())
+        {
+            auto& v = voices[(size_t) auditionVoice];
+            if (v.active() && v.audition && ! v.oneShot)
+                startRelease (v, shapeOf (v).amp.releaseMs);
+        }
+        auditionVoice = -1;
+    }
+
     void setPedal (int channel, bool down)
     {
         if (channel >= 1 && channel <= 16)
@@ -269,7 +325,7 @@ private:
         int pad = -1; // whose effects it goes through
         double speed = 1.0; // frames per output sample, without the instrument's pitch
         float weight = 1.0f; // of the note's crossfades and velocity
-        bool oneShot = false, live = false;
+        bool oneShot = false, live = false, audition = false;
         VoiceMods mods; // its pad's LFO and random
         // For Select when it is live:
         SelectRange select;
@@ -340,7 +396,7 @@ private:
 
     static void setTarget (Voice& v, const PlayZone& z)
     {
-        const float g = z.audible ? z.gain * v.weight * v.mix.gain * 1.41421356f : 0.0f;
+        const float g = (v.audition || z.audible) ? z.gain * v.weight * v.mix.gain * 1.41421356f : 0.0f;
         const float angle = (std::clamp (z.pan + v.mix.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * 3.14159265f;
         v.targetL = g * std::cos (angle);
         v.targetR = g * std::sin (angle);
@@ -606,6 +662,7 @@ private:
     int limit = kMaxVoices;
 
     std::array<Voice, (size_t) kMaxVoices> voices;
+    int auditionVoice = -1; // the preview voice's place, or -1: checked against its flag before use
     int sounding = 0;
     Ledger ledger;
     RoundRobin roundRobin;

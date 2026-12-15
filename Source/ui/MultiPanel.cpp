@@ -103,7 +103,7 @@ class MultiPanel::Map : public juce::Component, public juce::SettableTooltipClie
 public:
     explicit Map (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Drag a zone to move it, or an edge to resize it. Alt-drag keeps its root key. Drag from an empty spot to select several, or Ctrl/Shift-click them.");
+        setTooltip ("Drag a zone to move it, or an edge to resize it. Alt-drag keeps its root key. Drag from an empty spot to select several, or Ctrl/Shift-click them. Double-click a zone to hear it on its own.");
     }
 
     float xOf (int key) const { return (float) key * (float) getWidth() / (float) kKeys; }
@@ -297,6 +297,12 @@ public:
         repaint();
     }
 
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (pressed != 0)
+            owner.auditionZone (pressed);
+    }
+
     juce::Point<int> hover { -1, -1 };
 
     enum Edge { leftEdge = 1, rightEdge = 2, topEdge = 4, bottomEdge = 8 };
@@ -341,6 +347,13 @@ private:
             g.setFont (font (textMeta, selected));
             g.setColour (selected ? text : textMid);
             g.drawText (juce::String::fromUTF8 (z.name.c_str()), box.reduced (5.0f, 3.0f).withHeight (12.0f), juce::Justification::centredLeft);
+        }
+        if (owner.auditioningId == z.id)
+        {
+            juce::Path tri;
+            tri.addTriangle ({ box.getX() + 3.0f, box.getY() + 3.0f }, { box.getX() + 12.0f, box.getY() + 8.0f }, { box.getX() + 3.0f, box.getY() + 13.0f });
+            g.setColour (colour);
+            g.fillPath (tri);
         }
     }
 
@@ -387,7 +400,7 @@ class MultiPanel::List : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit List (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Click a row to select it, Ctrl or Shift-click for more. Drag a bar to move it, or its ends to resize it; Alt-drag an end to fade it. Drop a sample on a row to add to it.");
+        setTooltip ("Click a row to select it, Ctrl or Shift-click for more. Drag a bar to move it, or its ends to resize it; Alt-drag an end to fade it. Drop a sample on a row to add to it. Double-click a row to hear it on its own.");
         addAndMakeVisible (bar);
         bar.setAutoHide (true);
         bar.addListener (this);
@@ -572,6 +585,12 @@ public:
         originals.clear();
     }
 
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (down.zone != 0)
+            owner.auditionZone (down.zone);
+    }
+
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
     {
         scroll -= juce::roundToInt (wheel.deltaY * 160.0f);
@@ -691,6 +710,15 @@ private:
         g.setColour (colour);
         g.fillRect (row.withWidth (4));
         auto name = row.withTrimmedLeft (10).withWidth (nameWidth() - 4);
+        if (owner.auditioningId == z.id)
+        {
+            juce::Path tri;
+            const float midY = (float) row.getCentreY();
+            tri.addTriangle ({ (float) name.getX() + 1.0f, midY - 5.0f }, { (float) name.getX() + 10.0f, midY }, { (float) name.getX() + 1.0f, midY + 5.0f });
+            g.setColour (colour);
+            g.fillPath (tri);
+            name = name.withTrimmedLeft (12);
+        }
         if (z.roundRobin != 0)
         {
             const auto [turn, turns] = owner.turnOf (z);
@@ -2538,7 +2566,39 @@ std::pair<int, int> MultiPanel::turnOf (const Zone& zone) const
 }
 
 //==============================================================================
-void MultiPanel::play (int note, int velocity) { proc.triggerMultiFromUI (note, velocity); }
+void MultiPanel::auditionZone (Id id)
+{
+    const auto* z = ms::find (instrument().getModel().zones, id);
+    if (z == nullptr)
+        return;
+    select (id, false);
+    if (auditioningId == id)
+    {
+        proc.triggerMultiAudition (id, 0);
+        auditioningId = 0;
+    }
+    else
+    {
+        proc.triggerMultiAudition (id, juce::jlimit (1, 127, (z->velocity.lo + z->velocity.hi) / 2));
+        auditioningId = id;
+    }
+    refresh();
+}
+
+void MultiPanel::stopAudition()
+{
+    if (auditioningId != 0)
+    {
+        proc.triggerMultiAudition (auditioningId, 0);
+        auditioningId = 0;
+    }
+}
+
+void MultiPanel::play (int note, int velocity)
+{
+    stopAudition(); // playing by hand takes over from the preview
+    proc.triggerMultiFromUI (note, velocity);
+}
 void MultiPanel::stop (int note) { proc.triggerMultiFromUI (note, 0); }
 
 void MultiPanel::setActive (bool on)
@@ -2547,6 +2607,7 @@ void MultiPanel::setActive (bool on)
     {
         keyboard->release();
         releaseKeys (true);
+        stopAudition();
         map->hover = { -1, -1 };
     }
     else
