@@ -2602,6 +2602,7 @@ void MultiPanel::auditionZone (Id id)
     {
         proc.triggerMultiAudition (id, juce::jlimit (1, 127, (z->velocity.lo + z->velocity.hi) / 2));
         auditioningId = id;
+        auditionStartedMs = juce::Time::getMillisecondCounter();
     }
     refresh();
 }
@@ -2798,6 +2799,21 @@ void MultiPanel::tick()
     followPadModes();
     followPads();
     releaseKeys (false);
+    // A preview that ended on its own (a one-shot reaching its end) or was stolen leaves no
+    // head behind: drop its marker rather than pointing at a silent zone for ever. The grace
+    // period covers the moments between asking for the preview and its first rendered block.
+    if (auditioningId != 0 && juce::Time::getMillisecondCounter() > auditionStartedMs + 200)
+    {
+        bool shown = false;
+        for (const auto& h : proc.getMultiHeads())
+            shown = shown || h.zone.load (std::memory_order_relaxed) == auditioningId;
+        if (! shown)
+        {
+            auditioningId = 0;
+            map->repaint();
+            list->repaint();
+        }
+    }
     const bool loading = instrument().isLoading();
     if (loading || wasLoading || shownRevision != instrument().getRevision())
         refresh();

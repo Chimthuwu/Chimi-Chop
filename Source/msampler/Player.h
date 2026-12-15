@@ -234,12 +234,14 @@ public:
         glideFrom = savedGlideFrom;
     }
 
+    // Unlike release() (MIDI note-offs, which never truncate a one-shot), stopping a preview
+    // always fades its voice out, one-shot or not: the user asked for silence, now.
     void stopAudition()
     {
         if (auditionVoice >= 0 && auditionVoice < (int) voices.size())
         {
             auto& v = voices[(size_t) auditionVoice];
-            if (v.active() && v.audition && ! v.oneShot)
+            if (v.active() && v.audition)
                 startRelease (v, shapeOf (v).amp.releaseMs);
         }
         auditionVoice = -1;

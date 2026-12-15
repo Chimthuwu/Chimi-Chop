@@ -483,6 +483,85 @@ void audition()
     t.block (0, [&] { t.player.noteOnZone (idB, 100); });
     CHECK (near (t.steady(), b), "a new audition replaces the old one");
     t.silence();
+
+    // One-shot previews stop on request; MIDI one-shots still ignore note-off.
+    {
+        Rig s;
+        auto& shot = s.zone (constant (0.5f)); // 10 s of constant audio: long enough to stop by hand
+        shot.oneShot = true;
+        const Id idShot = shot.id;
+        auto& norm = s.zone (constant (0.25f));
+        norm.key = { 90, 127, 0, 0 }; // away from the MIDI test's note 60; a forced audition ignores ranges
+        const Id idNorm = norm.id;
+        s.publish();
+
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        const float sounding = s.steady();
+        CHECK (near (sounding, 0.5f), "one-shot preview sounding: %f", sounding);
+
+        // Stop it before its natural end: the fade must be smooth (no click step) and complete.
+        float prev = s.l.back(), worst = 0.0f;
+        for (int chunk = 0; chunk < 10; ++chunk)
+        {
+            s.block (512, [&] {
+                if (chunk == 0)
+                    s.player.stopAudition();
+            });
+            for (float v : s.l)
+            {
+                worst = std::max (worst, std::abs (v - prev));
+                prev = v;
+            }
+        }
+        CHECK (worst < sounding * 0.05f, "stopping the preview clicks: worst step %f at level %f", worst, sounding);
+        s.run (4800);
+        CHECK (std::abs (s.l.back()) < 1e-3f, "stopped one-shot preview is silent: %f", s.l.back());
+        s.silence();
+
+        // The same zone played by MIDI note: note-off must not truncate it.
+        s.block (0, [&] { s.player.noteOn (1, 60, 100); });
+        s.block (0, [&] { s.player.noteOff (1, 60); });
+        CHECK (near (s.steady(), 0.5f), "MIDI one-shot ignores note-off");
+        s.silence();
+
+        // Replacing a one-shot preview fades it out and starts the new one.
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        s.run (4800);
+        s.block (0, [&] { s.player.noteOnZone (idNorm, 100); });
+        CHECK (near (s.steady(), 0.25f), "the new preview replaces the one-shot (which faded)");
+
+        // A preview voice stolen by real notes: stopping afterwards must not touch the
+        // innocent voice that now holds the slot.
+        s.silence();
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        s.run (4800);
+        s.block (0, [&] {
+            for (int note = 0; note < 48; ++note) // more voices than the limit: the preview (trigger 0) goes first
+                s.player.noteOn (1, note, 100);
+        });
+        const int soundingBefore = s.player.getSounding();
+        s.block (0, [&] { s.player.stopAudition(); });
+        CHECK (s.player.getSounding() == soundingBefore, "stopping a stolen preview leaves the new voice alone");
+        s.silence();
+    }
+
+    // A short one-shot preview plays to its natural end and leaves no head behind.
+    {
+        Rig s;
+        auto& shortShot = s.zone (makeAudio (4800, 48000.0, [] (int) { return 0.5f; }));
+        shortShot.oneShot = true;
+        const Id idShort = shortShot.id;
+        s.publish();
+        s.block (0, [&] { s.player.noteOnZone (idShort, 100); });
+        s.run (2400); // halfway through its 0.1 s
+        CHECK (std::abs (s.l.back()) > 0.1f, "short preview sounding");
+        s.run (48000); // a second: long past its 0.1 s
+        bool shown = false;
+        for (const auto& h : s.player.shownHeads)
+            shown = shown || h.zone.load () == idShort;
+        CHECK (! shown, "no head remains for the ended preview");
+        CHECK (std::abs (s.l.back()) < 1e-3f, "ended preview is silent");
+    }
 }
 
 //==============================================================================

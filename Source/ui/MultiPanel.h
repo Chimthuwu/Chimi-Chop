@@ -81,6 +81,7 @@ private:
 
     chop::ms::Instrument& instrument() const { return proc.getMultisampler(); }
     Id auditioningId = 0; // the zone being previewed on its own, or 0
+    juce::uint32 auditionStartedMs = 0; // when it started: the marker outlives the first tick or two
     const Zone* primary() const; // the zone whose values are shown
     void importPaths (const juce::StringArray& paths, int key);
     void askJoin (const juce::StringArray& paths, Id target, int key);
