@@ -121,7 +121,8 @@ public:
     juce::Rectangle<float> sliceOf (const Zone& z) const
     {
         auto box = boxOf (z);
-        for (const auto& [turn, turns] : { owner.selectPlaceOf (z), owner.turnOf (z) })
+        for (const auto& [turn, turns] : { owner.selectPlaceOf (z), owner.turnOf (z),
+                                           ms::layerPlaceOf (owner.instrument().getModel().zones, z) })
         {
             const float h = box.getHeight() / (float) turns;
             box = box.withY (box.getY() + h * (float) turn).withHeight (h);

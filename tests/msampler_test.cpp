@@ -575,6 +575,50 @@ juce::MemoryBlock blobOf (const juce::ValueTree& root)
     return mb;
 }
 
+void layerPlaces()
+{
+    // Exact-cover layers slice the map box between them, in ID order.
+    std::vector<Zone> zones;
+    auto add = [&] (Id id) {
+        Zone z;
+        z.id = id;
+        z.key = { 40, 60, 0, 0 };
+        z.velocity = { 30, 100, 0, 0 };
+        zones.push_back (z);
+        return zones.back();
+    };
+    add (5);
+    add (2);
+    add (9);
+    CHECK (layerPlaceOf (zones, zones[0]) == std::pair (1, 3), "id 5 is second of three layers");
+    CHECK (layerPlaceOf (zones, zones[1]) == std::pair (0, 3), "id 2 is first of three layers");
+    CHECK (layerPlaceOf (zones, zones[2]) == std::pair (2, 3), "id 9 is third of three layers");
+
+    // Different velocity range: its own box, no slicing.
+    auto vel = add (12);
+    vel.velocity = { 101, 127, 0, 0 };
+    zones.back() = vel;
+    CHECK (layerPlaceOf (zones, zones.back()) == std::pair (0, 1), "a different velocity range stands alone");
+    CHECK (layerPlaceOf (zones, zones[0]) == std::pair (1, 3), "and does not join the other group");
+
+    // Round-robin members and Select partners are sliced by their own place, not this one.
+    auto rr = add (20);
+    rr.roundRobin = 3;
+    zones.back() = rr;
+    CHECK (layerPlaceOf (zones, zones.back()) == std::pair (0, 1), "a round-robin member is not a layer");
+    CHECK (layerPlaceOf (zones, zones[0]).second == 3, "nor does it join the layer group");
+    auto sel = add (21);
+    sel.select = { 0.0f, 0.5f, 0.0f, 0.0f };
+    zones.back() = sel;
+    CHECK (layerPlaceOf (zones, zones.back()) == std::pair (0, 1), "a Select partner is not a layer");
+    CHECK (layerPlaceOf (zones, zones[0]).second == 3, "nor does it join the layer group");
+
+    // No zones at all: the one box there is.
+    Zone lone;
+    lone.id = 1;
+    CHECK (layerPlaceOf ({}, lone) == std::pair (0, 1), "alone in an empty model");
+}
+
 void state()
 {
     // Nothing changes on the way out and back in, at every limit.
@@ -1226,7 +1270,7 @@ int main()
     chop::setStemCacheRootForTests (dir.getChildFile ("stems"));
     const std::pair<const char*, void (*)()> tests[] = { { "names", names }, { "editing", editing }, { "loading", loading }, { "memory", memory },
                                                          { "cancelling", cancelling }, { "reducedCopies", reducedCopies }, { "snapshots", snapshots },
-                                                         { "concurrentReading", concurrentReading }, { "state", state }, { "project", project },
+                                                         { "concurrentReading", concurrentReading }, { "layerPlaces", layerPlaces }, { "state", state }, { "project", project },
                                                          { "fullProject", fullProject }, { "kits", kits }, { "routing", routing } };
     for (const auto& [name, test] : tests)
     {

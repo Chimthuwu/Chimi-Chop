@@ -242,6 +242,24 @@ inline float fadeWeight (const SelectRange& r, float v)
     return (r.fadeIn > 0.0f ? std::min (1.0f, (v - r.lo) / r.fadeIn) : 1.0f) * (r.fadeOut > 0.0f ? std::min (1.0f, (r.hi - v) / r.fadeOut) : 1.0f);
 }
 
+// Where a zone sits among the zones it exactly covers: same keys, velocities and Select range,
+// not in a round robin. Those always play together as layers, and in the editor's map they
+// would draw the identical box, so the box is sliced between them instead. Round-robin and
+// Select partners are sliced by their own place already; exact-cover layers are what is left.
+inline std::pair<int, int> layerPlaceOf (const std::vector<Zone>& zones, const Zone& zone)
+{
+    if (zone.roundRobin != 0 || zone.select.lo > 0.0f || zone.select.hi < 1.0f)
+        return { 0, 1 };
+    int turn = 0, turns = 0;
+    for (const auto& z : zones)
+        if (z.roundRobin == 0 && z.select.lo <= 0.0f && z.select.hi >= 1.0f && z.key == zone.key && z.velocity == zone.velocity)
+        {
+            turn += z.id < zone.id ? 1 : 0;
+            ++turns;
+        }
+    return { turn, std::max (1, turns) };
+}
+
 // A loop's crossfade: its last `frames` blend into what comes before its start, so that the jump back
 // lands where the blend has got to. `outside` is how much audio there is before the start (backwards:
 // after the end). Where that is too little, the start moves in by `shorten`.
