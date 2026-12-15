@@ -59,8 +59,8 @@ public:
     void unfloatBank (int bank);
     juce::Image floatingBankImage (int bank);
     void setPadFxOpen (bool open) { inspector.setFxMode (open); refreshAll(); }
-    // Files dropped on a pad of the chopper: they and its slice take turns, in the multisampler.
-    void dropOnPad (const juce::StringArray& files, int pad) { addToMulti (files, pad); }
+    // Files dropped on a pad: assigned onto that pad's note, whatever view is showing.
+    void dropOnPad (const juce::StringArray& files, int pad) { multi.assignToPad (files, pad); }
     void openPadEnvelopes (bool on) { inspector.setEnvMode (on); refreshAll(); }
     void showModulators (bool on) { globalShaping.showMods (on); padEnvelopes.showMods (on); }
     void showSpread (bool on) { globalShaping.showSpread (on); }
@@ -70,7 +70,8 @@ public:
     ui::MultiPanel& getMultiPanel() { return multi; }
 
 private:
-    void syncEngine(); // shows the selected engine's view
+    void syncView(); // adopts the view a restored project asks for (its saved engine), once
+    void setKeymapView (bool on);
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshAll(); }
 
@@ -115,7 +116,9 @@ private:
     ui::MultiPanel multi { proc };
     ui::PadEnvelopes padEnvelopes { proc }; // a pad's ENV page
     ui::GlobalShaping globalShaping { proc }; // the GLOBAL tab's step row, envelopes, LFO and random
-    bool multiOpen = false; // follows the selected engine
+    bool keymapOpen = false; // the keymap view (the pads stay playable in it: one instrument)
+    bool engineSeen = false;
+    chop::ms::Engine seenEngine = chop::ms::Engine::Chopper; // what syncView last adopted
     bool youtubeOpen = false;
     // Declared after the three sections it hosts, so they outlive it.
     ui::WorkspacePanel workspace { proc, pads, inspector, eqEditor, global, stems };
@@ -130,7 +133,6 @@ private:
 
     bool fileHover = false;
     int hoverPad = -1; // under a dragged file
-    void addToMulti (const juce::StringArray& paths, int pad);
     int lastMinimumHeight = 0;
     bool appearanceOpen = false;
     int lastThemeVersion = -1;

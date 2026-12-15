@@ -38,6 +38,25 @@ Instrument::ImportResult Instrument::importFiles (const juce::Array<juce::File>&
             result.rejected.add (name + ": not an audio file this plug-in can read");
             continue;
         }
+        // One asset per file: importing the same path again reuses the asset (and its zones)
+        // instead of decoding a second copy under a new identity.
+        const auto path = file.getFullPathName().toStdString();
+        const Asset* existing = nullptr;
+        for (const auto& a : model.assets)
+            if (a.path == path)
+            {
+                existing = &a;
+                break;
+            }
+        if (existing != nullptr)
+        {
+            result.assets.push_back (existing->id);
+            const auto st = statusOf (existing->id);
+            if (st.state == LoadState::Failed || st.state == LoadState::Missing
+                || st.state == LoadState::Cancelled || st.state == LoadState::NoRoom)
+                startLoad (*existing, false); // a fresh attempt at a file that would not load before
+            continue;
+        }
         if (model.assets.size() >= (size_t) kMaxAssets)
         {
             result.rejected.add (name + ": the instrument already has " + juce::String (kMaxAssets) + " samples");

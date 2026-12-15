@@ -254,7 +254,7 @@ void PadCell::paint (juce::Graphics& g)
     face.focused = hasKeyboardFocus (false);
     face.dropHighlighted = dropHighlighted;
     face.level = level;
-    if (proc.getMultisampler().getEngine() == chop::ms::Engine::Multisampler && proc.multiPadFace)
+    if (proc.isKeymapView() && proc.multiPadFace)
     {
         proc.multiPadFace (pad, face, g);
         paintPadFace (g, getLocalBounds().toFloat().reduced (2.0f), face, proc.theme);
@@ -282,7 +282,7 @@ void PadCell::paint (juce::Graphics& g)
 
 void PadCell::select (bool additive)
 {
-    if (! additive && ! proc.padOnScreen (pad) && proc.getMultisampler().getEngine() != chop::ms::Engine::Multisampler)
+    if (! additive && ! proc.padOnScreen (pad) && ! proc.isKeymapView())
         proc.showTrack (proc.trackOfPad (pad)); // its track on screen, to edit the slice
     proc.select (pad, additive);
     if (onSelect) onSelect();
@@ -290,7 +290,7 @@ void PadCell::select (bool additive)
 
 void PadCell::startNote()
 {
-    if (! auditioning && (proc.getPad (pad).hasCue() || proc.getMultisampler().getEngine() == chop::ms::Engine::Multisampler))
+    if (! auditioning && (proc.getPad (pad).hasCue() || proc.padPlaysMulti (pad)))
     {
         proc.triggerPadFromUI (pad, true);
         auditioning = true;

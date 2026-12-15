@@ -209,11 +209,15 @@ public:
     double getHostBpm() const { return hostBpm.load(); }
 
     void triggerFromUI (int note, bool on); // computer-keyboard performance keys
-    // The multisampler editor's own notes; velocity 0 releases. Dropped while the chopper is selected.
+    // The keymap editor's own notes; velocity 0 releases.
     void triggerMultiFromUI (int note, int velocity);
     // Audition one zone on its own (the editor's double-click): exactly that zone sounds, at its
-    // root pitch. Velocity 0 stops the preview. Dropped while the chopper is selected.
+    // root pitch. Velocity 0 stops the preview.
     void triggerMultiAudition (chop::ms::Id zone, int velocity);
+    // Which editor view is showing (the editor writes it; pad faces read it).
+    std::atomic<bool> keymapView { false };
+    bool isKeymapView() const { return keymapView.load (std::memory_order_relaxed); }
+    void setKeymapView (bool on) { keymapView.store (on, std::memory_order_relaxed); }
     // Keys held on the multisampler, from anywhere: for display.
     std::array<std::atomic<bool>, 128> multiKeysDown {};
     const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
@@ -221,7 +225,7 @@ public:
     // While the multisampler plays, a pad shows its samples: set by its editor (message thread).
     std::function<void (int pad, ui::PadFace&, juce::Graphics&)> multiPadFace;
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
-    bool padPlaysMulti (int pad) const;        // the multisampler is on and something of it plays on the pad
+    bool padPlaysMulti (int pad) const;        // a key mapping plays on this pad's note (or names this pad)
 
     // Current audio for exports and drag-out (message thread).
     const chop::Rendered* currentRender() const { return rendered.get(); }
@@ -416,12 +420,12 @@ private:
     int snapshotTicks = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
 
-    // The multisampler beside the pads. The host's notes go to one of the two engines; both always
-    // render, so what was playing rings out after a change.
+    // The key mappings beside the pads: one instrument. The host's notes go to both (see
+    // routeMidi), and both always render.
     chop::ms::Instrument multisampler;
     chop::ms::Player multiPlayer; // after the instrument: its voices go first
-    chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
-    juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
+    juce::MidiBuffer multiMidi;   // the host's notes for the mappings, plus the row's note steps
+    juce::MidiBuffer routeScratch; // routeMidi's filtered pad copy, kept for its capacity
     std::array<std::array<float, 256>, 2> multiScratch {};
     std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiVelocity = nullptr, *rawMultiMono = nullptr, *rawMultiGlide = nullptr, *rawMultiBend = nullptr, *rawMultiLive = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
     static constexpr std::array<const char*, 15> kMultiShapeIds { "msDecay", "msSustain", "msCutoff", "msResonance", "msHighPass", "msFilterEnv", "msFilterAttack",

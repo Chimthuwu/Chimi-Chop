@@ -24,6 +24,7 @@ public:
     // The pads below it are the chopper's: they show and play its samples.
     void padFace (int pad, PadFace&, juce::Graphics&) const;
     std::function<void()> onPadsChanged;
+    std::function<void (int pad)> onEditSlice; // a chop zone asked to open its slice in the track waveform
     static constexpr int minimumHeight = 420; // tool row, zone strip, keyboard and a usable map
     void tick();           // about 30 times a second, while shown
     void refresh();
@@ -44,6 +45,13 @@ public:
     // Adds samples to what a pad plays, taking turns with it. fromChopper: with the pad's slice first;
     // pad -1 is then the selected one.
     void addToPad (const juce::StringArray& paths, int pad, bool fromChopper);
+
+    // The assignment service every import route goes through (drops, the file chooser, drags):
+    // samples are assigned to pads or to keys, in place, as one undo step, without switching
+    // views. assignToPad puts them on one pad (joining what it plays); assignToPads puts one
+    // file on each empty pad from firstPad on, in folder order.
+    void assignToPad (const juce::StringArray& paths, int pad);
+    void assignToPads (const juce::StringArray& paths, int firstPad);
 
     // Gives the selected zones (all of them, with fewer than two selected) equal shares of the keys lo
     // to hi, or of the velocities. Samples on the same keys stay together.
@@ -142,7 +150,8 @@ private:
     std::array<bool, 128> shownKeys {};
     std::array<int, 16> typedNotes; // by computer key, -1: up
 
-    juce::TextButton addBtn { "ADD SAMPLES" }, deleteBtn { "DELETE" }, clearBtn { "CLEAR" }, distributeBtn { "DISTRIBUTE" }, replaceBtn { "REPLACE FILE" };
+    juce::TextButton addBtn { "ADD SAMPLES" }, deleteBtn { "DELETE" }, clearBtn { "CLEAR" }, distributeBtn { "DISTRIBUTE" }, replaceBtn { "REPLACE FILE" },
+        editSliceBtn { "EDIT SLICE" };
     juce::ComboBox importMode;
     juce::Label importLabel, zoneLabel, zoneInfo;
     juce::TextButton reverseBtn { "REVERSE" }, loopBtn { "LOOP" }, oneShotBtn { "ONE SHOT" }, muteBtn { "MUTE" }, soloBtn { "SOLO" }, turnsBtn { "ROUND ROBIN" }, prevBtn { "<" }, nextBtn { ">" }, mapBtn { "GRID" }, listBtn { "LIST" };

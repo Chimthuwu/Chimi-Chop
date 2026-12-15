@@ -49,10 +49,10 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
     for (auto* b : { &chopBtn, &multiBtn })
     {
         addAndMakeVisible (*b);
-        b->onClick = [this, b] { if (onEngine) onEngine (b == &multiBtn); };
+        b->onClick = [this, b] { if (onView) onView (b == &multiBtn); };
     }
-    chopBtn.setTooltip ("Chop one track across the pads");
-    multiBtn.setTooltip ("Multisampler: many samples across the keyboard");
+    chopBtn.setTooltip ("Pads: slices, pad processing and the track waveform");
+    multiBtn.setTooltip ("Keymap: samples mapped across the keyboard — the same samples, the other view");
     chopBtn.setToggleState (true, juce::dontSendNotification);
 
     addAndMakeVisible (fileLabel);
@@ -113,14 +113,14 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
     initBtn.onClick = [this] { if (onInit) onInit(); };
 }
 
-void TransportBar::setMulti (bool on)
+void TransportBar::setKeymapView (bool on)
 {
-    multi = on;
+    keymapView = on;
     chopBtn.setToggleState (! on, juce::dontSendNotification);
     multiBtn.setToggleState (on, juce::dontSendNotification);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &playBtn, &archiveBtn, &exportBtn, &kitBtn, &volume, &volumeLabel, &timeLabel })
         c->setVisible (! on);
-    loadBtn.setTooltip (on ? "Add samples (or drop files and folders on the map)" : "Load a track to chop, in place of this one");
+    loadBtn.setTooltip (on ? "Add samples (or drop files and folders on the keymap)" : "Load a track to chop, in place of this one");
     if (on)
     {
         progressBar.setVisible (false);
@@ -133,11 +133,11 @@ void TransportBar::setMulti (bool on)
 
 void TransportBar::refresh()
 {
-    if (multi)
+    if (keymapView)
     {
         auto& instrument = proc.getMultisampler();
         const auto& m = instrument.getModel();
-        const auto name = m.zones.empty() ? juce::String ("Empty instrument") : juce::String ("Multisampler");
+        const auto name = m.zones.empty() ? juce::String ("No samples mapped") : juce::String ("Keymap");
         const auto meta = m.zones.empty() ? juce::String ("Drop samples, or press LOAD")
                                           : juce::String (m.zones.size()) + (m.zones.size() == 1 ? " zone   " : " zones   ")
                                                 + juce::String (m.assets.size()) + (m.assets.size() == 1 ? " sample" : " samples");
@@ -243,7 +243,7 @@ void TransportBar::resized()
     fileLabel.setBounds (details.removeFromTop (23));
     metaLabel.setBounds (details.removeFromTop (17));
     area.removeFromRight (14);
-    auto files = area.removeFromRight (64).withSizeKeepingCentre (64, multi ? 28 : 60);
+    auto files = area.removeFromRight (64).withSizeKeepingCentre (64, keymapView ? 28 : 60);
     loadBtn.setBounds (files.removeFromTop (28));
     files.removeFromTop (4);
     kitBtn.setBounds (files);
@@ -259,7 +259,7 @@ void TransportBar::resized()
     engines.removeFromTop (4);
     multiBtn.setBounds (engines);
     area.removeFromLeft (10);
-    if (multi)
+    if (keymapView)
     {
         statusLabel.setBounds (area.reduced (4, 0).withSizeKeepingCentre (juce::jmax (0, area.getWidth() - 8), 24));
         return;
