@@ -1,16 +1,15 @@
-Chimi Chop 1.3.0
+Chimi Chop 1.4.0
 
-New name, new workspace, and a lot more to play with. Download the Windows installer or the portable zip below; the Linux package is attached too.
+A multisampler built in, several tracks at once, and a step sequencer you can edit. Download the Windows installer or the portable zip below; the Linux package is attached too.
 
-- **Chimi Chop.** The plug-in and standalone app are now called ChimiChop (`ChimiChop.vst3`, `ChimiChop.exe`). Data folders keep their names, so your samples, stems, projects and settings are untouched. An older `ChimChops.vst3` install is separate: uninstall it, or remove it from your VST3 folder.
-- **Per-pad FX.** Press **FX** in the pad inspector: the knobs swap for drive, bitcrush, chorus, delay and reverb, and the pad grid swaps for a 5-band parametric EQ you drag as a curve. The button becomes a return arrow to go back.
-- **Separate mixer channels.** 16 stereo outputs. Send any pad to Out 2-16 and enable that output in your DAW to mix it on its own channel. A pad sent to an output your host has not enabled plays on the main output.
-- **Pattern playback.** Sixteen built-in arpeggios and drum grooves play your pads in time with the host. Drag the pattern into your piano roll as a MIDI clip.
-- **OTT.** One knob on the Global page: three-band upward/downward compression that lifts quiet material (a little less in the mids). 0 % is off.
-- **Bigger, responsive layout.** Pad banks, the Global controls and the stem mixer use all the room they are given. Global gains Pitch, Attack and Release, plus a Stretch/Repitch switch for every slice.
-- **Header.** Undo/redo and an always-visible master volume knob.
-- **Selection.** Ctrl/Cmd+A selects every populated pad; Shift-click selects the range between two pads.
-- **Gate by default.** New pads play while held and fade on release (change a pad's mode any time).
-- **Fixes.** Clipboard no longer carries slices across tracks, slice creation keeps settings you set on an empty pad, and the waveform menu no longer creates slices by accident.
+- **Multisampler.** Press **KEYMAP** above the pads: your chops are its first samples, on their pads' notes. Drop more samples on a key or a pad and they take turns (round robin), layer, split by velocity, or wait for the **SELECT** knob to pick one, even while a note is held. See them as a map over the keyboard or as a list, and **DISTRIBUTE** keys, velocities or SELECT evenly.
+- **Per-sample editing.** Start, end and play start for every sample, one-shot or loop, with a crossfade or ping-pong. Edit points snap to zero crossings so loops don't click; hold Ctrl while dragging for fine moves. Double-click a sample to hear it on its own.
+- **One instrument.** **PADS** and **KEYMAP** are two views of the same instrument: every sample plays through a pad's level, pan, filter, choke group, EQ, effects and output. Amp, filter and pitch envelopes, glide, the pitch wheel, and poly or mono are on the **GLOBAL** tab. Your notes reach the pads and the keymap together, and a slice is played once, not twice.
+- **Tracks.** Load several samples and each gets a tab above the waveform. Chop one, switch, chop the next: every track's pads keep playing at the project's tempo and key. Clicking a pad brings its track back on screen. Projects and kits save every track; older ones open as one.
+- **Step sequencer.** The pattern tab becomes a sixteen-step row on **GLOBAL**. Each step plays a pad or a keymap note with its own velocity, length and gate; drag steps by **VELOCITY**, **PAD / KEY** or **GATE**. The old patterns are presets, the LFO and random can move each step's pad, note and velocity, and **DRAG MIDI** still drops the row into your piano roll.
+- **ARCHIVE.** Browse the Internet Archive's audio collection inside the plug-in and grab a recording straight onto the waveform. No account needed.
+- **INIT.** Puts the plug-in back to how it starts (your appearance settings stay).
+- **Smaller minimum window.** It now fits a 1080p screen, and all 16 track tabs stay reachable at any width.
+- **Platforms.** Windows (VST3 and standalone) and Linux (VST3 and LV2). macOS is no longer supported.
 
-The stem model (84 MB) downloads on first use. See the README for install steps and SECURITY.md for how to verify your download.
+The stem model (84 MB) downloads on first use. ARCHIVE talks to archive.org only when you open it. See the README for install steps and SECURITY.md for how to verify your download.
