@@ -537,6 +537,62 @@ static void testPadStrips (const juce::File& wav)
     }
 }
 
+// The persisted step row (including a pre-gate four-field project) loads back unchanged.
+static void testSequencePersistence (FlayrChopProcessor& proc)
+{
+    // Persisted choices survive a save and restore, including an edited step.
+    chop::Step custom;
+    custom.note = 72;
+    custom.velocity = 64;
+    custom.length = 2;
+    custom.gate = 25;
+    proc.setStep (7, custom);
+    proc.setSequenceRate (2);
+    proc.setSequenceGate (0.5f);
+    juce::MemoryBlock state;
+    proc.getStateInformation (state);
+    // On the heap: a processor is a large object, and two of them beside the caller's own
+    // would blow this test's stack frame past the main thread's guard page.
+    auto copy = std::make_unique<FlayrChopProcessor> ();
+    copy->prepareToPlay (48000.0, 512);
+    copy->setStateInformation (state.getData(), (int) state.getSize());
+    const auto restored = copy->getStep (7);
+    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2 && restored.gate == 25, "sequence: the edited step is saved");
+    CHECK (copy->getSequenceRate() == 2 && near (copy->getSequenceGate(), 0.5), "sequence: rate and gate are saved");
+    CHECK (! copy->isSequenceRunning(), "sequence: a restored project does not start playing by itself");
+
+    // A project saved before per-step gate (four fields a step) still loads: its steps follow the
+    // global gate, so it sounds as it did.
+    if (auto xml = FlayrChopProcessor::parseState (state.getData(), (int) state.getSize()))
+    {
+        auto tree = juce::ValueTree::fromXml (*xml);
+        auto ui = tree.getChildWithName ("UI");
+        juce::StringArray tokens;
+        tokens.addTokens (ui.getProperty ("sequence").toString(), " ", "");
+        juce::StringArray legacy;
+        for (auto& t : tokens)
+        {
+            juce::StringArray f;
+            f.addTokens (t, ",", "");
+            if (f.size() == 5)
+                f.remove (4);
+            legacy.add (f.joinIntoString (","));
+        }
+        ui.setProperty ("sequence", legacy.joinIntoString (" "), nullptr);
+        juce::MemoryBlock legacyState;
+        if (auto legacyXml = tree.createXml())
+            juce::AudioProcessor::copyXmlToBinary (*legacyXml, legacyState);
+        auto legacyProc = std::make_unique<FlayrChopProcessor> ();
+        legacyProc->prepareToPlay (48000.0, 512);
+        legacyProc->setStateInformation (legacyState.getData(), (int) legacyState.getSize());
+        const auto step = legacyProc->getStep (7);
+        CHECK (step.note == 72 && step.velocity == 64 && step.gate == -1,
+               "sequence: a four-field step loads and follows the global gate (note %d vel %d gate %d len %d pad %d)",
+               (int) step.note, (int) step.velocity, (int) step.gate, (int) step.length, (int) step.pad);
+        CHECK (near (step.gateFraction (legacyProc->getSequenceGate()), legacyProc->getSequenceGate()),
+               "sequence: its effective gate is the restored global one");
+    }}
+
 static void testSequence (const juce::File& wav, const juce::File& dir)
 {
     const auto& patterns = chop::builtInPatterns();
@@ -576,6 +632,20 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
     st.length = 3;
     const auto back = chop::Sequence::unpack (chop::Sequence::pack (st));
     CHECK (back.pad == -1 && back.note == 67 && back.velocity == 96 && back.length == 3, "sequence: a step round trips");
+
+    // Per-step gate survives the packed form too; -1 means "follow the global gate".
+    st.gate = 35;
+    const auto gated = chop::Sequence::unpack (chop::Sequence::pack (st));
+    CHECK (gated.gate == 35 && gated.velocity == 96 && gated.note == 67, "sequence: a step's own gate round trips in the packed form");
+    CHECK (near (gated.gateFraction (0.8f), 0.35), "sequence: an explicit gate overrides the global one");
+    CHECK (near (back.gateFraction (0.8f), 0.8) && back.gate == -1, "sequence: a step without its own gate follows the global one");
+    chop::Step wild;
+    wild.pad = 100;
+    wild.length = 9;
+    wild.gate = 120;
+    const auto tamed = chop::Sequence::unpack (chop::Sequence::pack (wild));
+    CHECK (tamed.gate == 100 && tamed.pad == 63 && tamed.length == chop::Step::maxLength,
+           "sequence: out-of-range fields are clamped in the packed form");
 
     // Motion order: up walks the pads, down walks them backwards, up-down bounces without repeating.
     CHECK (chop::motionSlot (chop::Motion::Up, 5, 4) == 1 && chop::motionSlot (chop::Motion::Down, 0, 4) == 3,
@@ -672,23 +742,41 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
         CHECK (parsed.getTimeFormat() == 960, "sequence: 960 ticks per quarter");
     }
 
-    // Persisted choices survive a save and restore, including an edited step.
-    chop::Step custom;
-    custom.note = 72;
-    custom.velocity = 64;
-    custom.length = 2;
-    proc.setStep (7, custom);
-    proc.setSequenceRate (2);
-    proc.setSequenceGate (0.5f);
-    juce::MemoryBlock state;
-    proc.getStateInformation (state);
-    FlayrChopProcessor copy;
-    copy.prepareToPlay (48000.0, 512);
-    copy.setStateInformation (state.getData(), (int) state.getSize());
-    const auto restored = copy.getStep (7);
-    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2, "sequence: the edited step is saved");
-    CHECK (copy.getSequenceRate() == 2 && near (copy.getSequenceGate(), 0.5), "sequence: rate and gate are saved");
-    CHECK (! copy.isSequenceRunning(), "sequence: a restored project does not start playing by itself");
+    // A step's own gate changes its exported duration, and nothing else.
+    {
+        chop::Sequence one;
+        chop::Step s0;
+        s0.pad = 2;
+        s0.velocity = 100;
+        s0.length = 4;
+        s0.gate = 25;
+        one.steps[0] = s0;
+        proc.setSequence (one);
+        const int spb = chop::patternRates()[(size_t) proc.getSequenceRate()].stepsPerBeat;
+        const int stepTicks = 960 / spb;
+        const auto gatedFile = proc.exportSequenceMidi (dir.getChildFile ("sequences-gated"));
+        juce::MidiFile gatedParsed;
+        juce::FileInputStream gatedIn (gatedFile);
+        CHECK (gatedIn.openedOk() && gatedParsed.readFrom (gatedIn), "sequence: the gated export parses");
+        if (gatedParsed.getNumTracks() > 0)
+        {
+            const auto* gatedSeq = gatedParsed.getTrack (0);
+            double onAt = -1.0, offAt = -1.0;
+            for (int i = 0; i < gatedSeq->getNumEvents(); ++i)
+            {
+                const auto& m = gatedSeq->getEventPointer (i)->message;
+                if (m.isNoteOn() && onAt < 0.0)
+                    onAt = m.getTimeStamp();
+                else if (m.isNoteOff() && onAt >= 0.0 && offAt < 0.0)
+                    offAt = m.getTimeStamp();
+            }
+            const double want = std::lround (4 * 0.25 * stepTicks);
+            CHECK (onAt == 0.0 && offAt == want, "sequence: a 25%% gate holds a 4-step note for %.0f ticks (at %.0f, off %.0f)", want, onAt, offAt);
+        }
+    }
+
+    testSequencePersistence (proc);
+
 }
 
 // INIT: back to how the plug-in starts, from a loaded and messed-up state.

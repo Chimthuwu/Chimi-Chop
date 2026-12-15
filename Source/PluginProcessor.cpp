@@ -53,14 +53,15 @@ juce::String envToString (const chop::ms::Shape& e) { return numbersToString (e.
 chop::ms::Shape envFromString (const juce::String& text) { return chop::ms::Shape::fromValues (numbersFromString (text, chop::ms::Shape {}.values())); }
 chop::ms::Mods modsFromString (const juce::String& text) { return chop::ms::Mods::fromValues (numbersFromString (text, chop::ms::Mods {}.values())); }
 
-// The step row as text: a step is "pad,note,velocity,length", a space between steps. A whole step
-// goes in one property and stays one number, so damage is a step at a time.
+// The step row as text: a step is "pad,note,velocity,length,gate", a space between steps. A whole
+// step goes in one property and stays one number, so damage is a step at a time. Projects saved
+// before per-step gate have four fields: those steps follow the global gate (gate -1).
 juce::String sequenceToString (const chop::Sequence& s)
 {
     juce::StringArray parts;
     for (const auto& st : s.steps)
         parts.add (juce::String ((int) st.pad) + "," + juce::String ((int) st.note) + "," + juce::String ((int) st.velocity)
-                   + "," + juce::String ((int) st.length));
+                   + "," + juce::String ((int) st.length) + "," + juce::String ((int) st.gate));
     return parts.joinIntoString (" ");
 }
 chop::Sequence sequenceFromString (const juce::String& text)
@@ -72,13 +73,15 @@ chop::Sequence sequenceFromString (const juce::String& text)
     {
         juce::StringArray f;
         f.addTokens (parts[i], ",", "");
-        if (f.size() != 4)
+        if (f.size() != 4 && f.size() != 5)
             continue;
         chop::Step st;
         st.pad = (int8_t) juce::jlimit (-1, 127, f[0].getIntValue());
         st.note = (int8_t) juce::jlimit (-1, 127, f[1].getIntValue());
         st.velocity = (uint8_t) juce::jlimit (0, 127, f[2].getIntValue());
         st.length = (uint8_t) juce::jlimit (1, chop::Step::maxLength, f[3].getIntValue());
+        st.gate = f.size() == 5 ? (int8_t) juce::jlimit (-1, 100, f[4].getIntValue()) : (int8_t) -1;
+        st.sanitise();
         s.steps[(size_t) i] = st;
     }
     return s;
@@ -666,7 +669,7 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
                 o = StepOff {}; // a re-trigger replaces the old note's pending release
         buf.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) velocity), at);
 
-        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * gate / spb / beatsPerSample));
+        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * st.gateFraction (gate) / spb / beatsPerSample));
         const int64_t off = (int64_t) at + len;
         if (off < n)
             buf.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
@@ -710,7 +713,7 @@ juce::File FlayrChopProcessor::exportSequenceMidi (const juce::File& folder) con
         if (! juce::isPositiveAndBelow (note, 128))
             continue;
         const int on = s * stepTicks;
-        const int len = juce::jmax (1, (int) std::lround (st.length * gate * stepTicks));
+        const int len = juce::jmax (1, (int) std::lround (st.length * st.gateFraction (gate) * stepTicks));
         auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) st.velocity));
         noteOn.setTimeStamp (on);
         auto noteOff = juce::MidiMessage::noteOff (1, note);
