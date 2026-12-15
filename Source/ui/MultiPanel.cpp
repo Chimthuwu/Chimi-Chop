@@ -1,5 +1,6 @@
 #include "MultiPanel.h"
 #include "PadGrid.h"
+#include "WaveEdit.h"
 
 using namespace chop;
 
@@ -103,7 +104,7 @@ class MultiPanel::Map : public juce::Component, public juce::SettableTooltipClie
 public:
     explicit Map (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Drag a zone to move it, or an edge to resize it. Alt-drag keeps its root key. Drag from an empty spot to select several, or Ctrl/Shift-click them.");
+        setTooltip ("Drag a zone to move it, or an edge to resize it. Alt-drag keeps its root key. Drag from an empty spot to select several, or Ctrl/Shift-click them. Double-click a zone to hear it on its own.");
     }
 
     float xOf (int key) const { return (float) key * (float) getWidth() / (float) kKeys; }
@@ -120,7 +121,8 @@ public:
     juce::Rectangle<float> sliceOf (const Zone& z) const
     {
         auto box = boxOf (z);
-        for (const auto& [turn, turns] : { owner.selectPlaceOf (z), owner.turnOf (z) })
+        for (const auto& [turn, turns] : { owner.selectPlaceOf (z), owner.turnOf (z),
+                                           ms::layerPlaceOf (owner.instrument().getModel().zones, z) })
         {
             const float h = box.getHeight() / (float) turns;
             box = box.withY (box.getY() + h * (float) turn).withHeight (h);
@@ -297,6 +299,12 @@ public:
         repaint();
     }
 
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (pressed != 0)
+            owner.auditionZone (pressed);
+    }
+
     juce::Point<int> hover { -1, -1 };
 
     enum Edge { leftEdge = 1, rightEdge = 2, topEdge = 4, bottomEdge = 8 };
@@ -341,6 +349,13 @@ private:
             g.setFont (font (textMeta, selected));
             g.setColour (selected ? text : textMid);
             g.drawText (juce::String::fromUTF8 (z.name.c_str()), box.reduced (5.0f, 3.0f).withHeight (12.0f), juce::Justification::centredLeft);
+        }
+        if (owner.auditioningId == z.id)
+        {
+            juce::Path tri;
+            tri.addTriangle ({ box.getX() + 3.0f, box.getY() + 3.0f }, { box.getX() + 12.0f, box.getY() + 8.0f }, { box.getX() + 3.0f, box.getY() + 13.0f });
+            g.setColour (colour);
+            g.fillPath (tri);
         }
     }
 
@@ -387,7 +402,7 @@ class MultiPanel::List : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit List (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Click a row to select it, Ctrl or Shift-click for more. Drag a bar to move it, or its ends to resize it; Alt-drag an end to fade it. Drop a sample on a row to add to it.");
+        setTooltip ("Click a row to select it, Ctrl or Shift-click for more. Drag a bar to move it, or its ends to resize it; Alt-drag an end to fade it. Drop a sample on a row to add to it. Double-click a row to hear it on its own.");
         addAndMakeVisible (bar);
         bar.setAutoHide (true);
         bar.addListener (this);
@@ -572,6 +587,12 @@ public:
         originals.clear();
     }
 
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        if (down.zone != 0)
+            owner.auditionZone (down.zone);
+    }
+
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
     {
         scroll -= juce::roundToInt (wheel.deltaY * 160.0f);
@@ -691,6 +712,15 @@ private:
         g.setColour (colour);
         g.fillRect (row.withWidth (4));
         auto name = row.withTrimmedLeft (10).withWidth (nameWidth() - 4);
+        if (owner.auditioningId == z.id)
+        {
+            juce::Path tri;
+            const float midY = (float) row.getCentreY();
+            tri.addTriangle ({ (float) name.getX() + 1.0f, midY - 5.0f }, { (float) name.getX() + 10.0f, midY }, { (float) name.getX() + 1.0f, midY + 5.0f });
+            g.setColour (colour);
+            g.fillPath (tri);
+            name = name.withTrimmedLeft (12);
+        }
         if (z.roundRobin != 0)
         {
             const auto [turn, turns] = owner.turnOf (z);
@@ -821,7 +851,7 @@ class MultiPanel::Wave : public juce::Component, public juce::SettableTooltipCli
 public:
     explicit Wave (MultiPanel& p) : owner (p)
     {
-        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half: its dot sets the crossfade, Alt-drag moves all of it. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
+        setTooltip ("Yellow flag: where notes start playing (double-click it to put it back). White: start and end. The loop is in the lower half: its dot sets the crossfade, Alt-drag moves all of it. Points land on zero crossings; Ctrl-drag moves them slowly. Anywhere else, drag up or down to zoom and sideways to move; double-click shows everything.");
     }
 
     void paint (juce::Graphics& g) override
@@ -945,6 +975,7 @@ public:
             owner.checkpoint();
         viewLenFrom = viewLen;
         grabbed = viewStart + e.position.x * viewLen / juce::jmax (1, getWidth());
+        grabbedFrame = (int64_t) std::llround (grabbed);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -964,7 +995,17 @@ public:
             return;
         }
         auto z = *shown;
-        const auto at = juce::jlimit<int64_t> (0, frames, (int64_t) (viewStart + e.position.x * viewLen / juce::jmax (1, getWidth())));
+        const auto audio = owner.instrument().getAudio (shown->asset);
+        if (audio == nullptr)
+            return;
+        // Ctrl/Cmd slows the drag to a tenth, for landing a point exactly; edit points then
+        // snap to the nearest zero crossing, so loops and trims do not click.
+        const double raw = viewStart + e.position.x * viewLen / juce::jmax (1, getWidth());
+        const double fine = e.mods.isCtrlDown() || e.mods.isCommandDown() ? grabbed + (raw - grabbed) * 0.1 : raw;
+        const int64_t atRaw = juce::jlimit<int64_t> (0, frames, (int64_t) std::llround (fine));
+        const int64_t window = juce::jlimit<int64_t> (32, 4096, (int64_t) (viewLen / 200.0));
+        const auto& pcm = audio->decoded->pcm;
+        const int64_t at = snapToZeroCrossing (pcm.left(), pcm.right(), frames, atRaw, window);
         const int64_t gap = juce::jmin<int64_t> (ms::kMinLoopFrames, frames);
         const auto end = endOf (z), loopEnd = loopEndOf (z);
         if (handle == start) z.start = juce::jlimit<int64_t> (0, juce::jmax<int64_t> (0, end - gap), at);
@@ -983,13 +1024,20 @@ public:
         if (handle == loopFade)
         {
             const double seam = (double) (z.reverse ? z.loopStart : loopEnd), most = ms::loopFade (outsideOf (z), (double) (loopEnd - z.loopStart), 1.0).frames;
-            z.loopFade = (float) juce::jlimit (0.0, 1.0, (z.reverse ? (double) at - seam : seam - (double) at) / juce::jmax (1.0, most));
+            z.loopFade = (float) juce::jlimit (0.0, 1.0, (z.reverse ? (double) atRaw - seam : seam - (double) atRaw) / juce::jmax (1.0, most));
         }
         if (handle == loopMove)
         {
             const auto length = loopWas.second - loopWas.first;
-            const auto by = (int64_t) (viewStart + e.position.x * viewLen / juce::jmax (1, getWidth()) - grabbed);
-            z.loopStart = juce::jlimit<int64_t> (z.start, juce::jmax<int64_t> (z.start, end - length), loopWas.first + by);
+            const auto by = atRaw - grabbedFrame;
+            const int64_t hi = juce::jmax<int64_t> (z.start, end - length);
+            const int64_t wanted = loopWas.first + by;
+            z.loopStart = juce::jlimit<int64_t> (z.start, hi, wanted);
+            // Snap only a position the user actually reached: one stopped by the clamp (the
+            // loop's end landing exactly on the sample's end, say) stays exactly there.
+            if (z.loopStart == wanted)
+                z.loopStart = juce::jlimit<int64_t> (z.start, hi,
+                                                     snapToZeroCrossing (pcm.left(), pcm.right(), frames, z.loopStart, window));
             z.loopEnd = z.loopStart + length >= end ? -1 : z.loopStart + length;
         }
         owner.setZones ({ z });
@@ -1124,6 +1172,7 @@ private:
     Id shownAsset = 0, shownZone = 0;
     int64_t frames = 0;
     double viewStart = 0.0, viewLen = 1.0, viewLenFrom = 1.0, grabbed = 0.0;
+    int64_t grabbedFrame = 0;
     Handle handle = none;
     std::pair<int64_t, int64_t> loopWas;
     std::vector<float> heads; // frames
@@ -2538,7 +2587,40 @@ std::pair<int, int> MultiPanel::turnOf (const Zone& zone) const
 }
 
 //==============================================================================
-void MultiPanel::play (int note, int velocity) { proc.triggerMultiFromUI (note, velocity); }
+void MultiPanel::auditionZone (Id id)
+{
+    const auto* z = ms::find (instrument().getModel().zones, id);
+    if (z == nullptr)
+        return;
+    select (id, false);
+    if (auditioningId == id)
+    {
+        proc.triggerMultiAudition (id, 0);
+        auditioningId = 0;
+    }
+    else
+    {
+        proc.triggerMultiAudition (id, juce::jlimit (1, 127, (z->velocity.lo + z->velocity.hi) / 2));
+        auditioningId = id;
+        auditionStartedMs = juce::Time::getMillisecondCounter();
+    }
+    refresh();
+}
+
+void MultiPanel::stopAudition()
+{
+    if (auditioningId != 0)
+    {
+        proc.triggerMultiAudition (auditioningId, 0);
+        auditioningId = 0;
+    }
+}
+
+void MultiPanel::play (int note, int velocity)
+{
+    stopAudition(); // playing by hand takes over from the preview
+    proc.triggerMultiFromUI (note, velocity);
+}
 void MultiPanel::stop (int note) { proc.triggerMultiFromUI (note, 0); }
 
 void MultiPanel::setActive (bool on)
@@ -2547,6 +2629,7 @@ void MultiPanel::setActive (bool on)
     {
         keyboard->release();
         releaseKeys (true);
+        stopAudition();
         map->hover = { -1, -1 };
     }
     else
@@ -2716,6 +2799,21 @@ void MultiPanel::tick()
     followPadModes();
     followPads();
     releaseKeys (false);
+    // A preview that ended on its own (a one-shot reaching its end) or was stolen leaves no
+    // head behind: drop its marker rather than pointing at a silent zone for ever. The grace
+    // period covers the moments between asking for the preview and its first rendered block.
+    if (auditioningId != 0 && juce::Time::getMillisecondCounter() > auditionStartedMs + 200)
+    {
+        bool shown = false;
+        for (const auto& h : proc.getMultiHeads())
+            shown = shown || h.zone.load (std::memory_order_relaxed) == auditioningId;
+        if (! shown)
+        {
+            auditioningId = 0;
+            map->repaint();
+            list->repaint();
+        }
+    }
     const bool loading = instrument().isLoading();
     if (loading || wasLoading || shownRevision != instrument().getRevision())
         refresh();

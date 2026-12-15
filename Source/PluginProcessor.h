@@ -211,6 +211,9 @@ public:
     void triggerFromUI (int note, bool on); // computer-keyboard performance keys
     // The multisampler editor's own notes; velocity 0 releases. Dropped while the chopper is selected.
     void triggerMultiFromUI (int note, int velocity);
+    // Audition one zone on its own (the editor's double-click): exactly that zone sounds, at its
+    // root pitch. Velocity 0 stops the preview. Dropped while the chopper is selected.
+    void triggerMultiAudition (chop::ms::Id zone, int velocity);
     // Keys held on the multisampler, from anywhere: for display.
     std::array<std::atomic<bool>, 128> multiKeysDown {};
     const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
@@ -442,7 +445,12 @@ private:
     juce::AbstractFifo uiFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiNotes {};
     juce::AbstractFifo uiMultiFifo { 256 };
-    std::array<std::pair<int, int>, 256> uiMultiNotes {};
+    struct MultiUiNote
+    {
+        int note = 0, velocity = 0;
+        chop::ms::Id zone = 0; // audition this zone instead of resolving the note, when set
+    };
+    std::array<MultiUiNote, 256> uiMultiNotes {};
     juce::AbstractFifo uiPadFifo { 256 };
     std::array<std::pair<int, bool>, 256> uiPadHits {};
 

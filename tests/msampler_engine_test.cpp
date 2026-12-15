@@ -446,6 +446,125 @@ void roundRobin()
 }
 
 //==============================================================================
+void audition()
+{
+    Rig t;
+    t.marked(); // A: 0.01, layered with B
+    t.marked(); // B: 0.02, same range, always plays with A
+    t.marked().roundRobin = 7; // C: 0.04
+    t.marked().roundRobin = 7; // D: 0.08, takes turns with C
+    t.publish();
+    const float a = 0.01f, b = 0.02f, c = 0.04f, d = 0.08f;
+    const Id idA = t.model.zones[0].id, idB = t.model.zones[1].id, idC = t.model.zones[2].id, idD = t.model.zones[3].id;
+    auto hear = [&] (Id id, int velocity = 100) {
+        t.block (0, [&] { t.player.noteOnZone (id, velocity); });
+        const float v = t.steady();
+        t.block (0, [&] { t.player.stopAudition(); });
+        t.silence();
+        return v;
+    };
+    const float audA = hear (idA);
+    CHECK (near (audA, a), "audition A alone: %f, not %f", audA, a);
+    CHECK (near (hear (idB), b), "audition B alone (not the layer sum)");
+    CHECK (near (t.play (50), a + b + c), "a real note plays both layers and the first round-robin member");
+    CHECK (near (hear (idD), d), "audition D, the member rotation would skip");
+    CHECK (near (hear (idD), d), "audition D again: auditions do not advance the rotation");
+    CHECK (near (t.play (50), a + b + d), "rotation resumes at D after the auditions (they do not count as plays)");
+    CHECK (near (hear (9999), 0.0f, 1e-4f), "an unknown zone is silent");
+
+    t.block (0, [&] { t.player.noteOnZone (idC, 100); });
+    CHECK (near (t.steady(), c), "C sounding");
+    t.block (0, [&] { t.player.stopAudition(); });
+    t.run (24000); // 0.5 s at 48 kHz, ten default releases
+    CHECK (std::abs (t.l.back()) < 1e-3f, "a stopped preview decays away: %f", t.l.back());
+
+    t.block (0, [&] { t.player.noteOnZone (idA, 100); });
+    t.run (4800);
+    t.block (0, [&] { t.player.noteOnZone (idB, 100); });
+    CHECK (near (t.steady(), b), "a new audition replaces the old one");
+    t.silence();
+
+    // One-shot previews stop on request; MIDI one-shots still ignore note-off.
+    {
+        Rig s;
+        auto& shot = s.zone (constant (0.5f)); // 10 s of constant audio: long enough to stop by hand
+        shot.oneShot = true;
+        const Id idShot = shot.id;
+        auto& norm = s.zone (constant (0.25f));
+        norm.key = { 90, 127, 0, 0 }; // away from the MIDI test's note 60; a forced audition ignores ranges
+        const Id idNorm = norm.id;
+        s.publish();
+
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        const float sounding = s.steady();
+        CHECK (near (sounding, 0.5f), "one-shot preview sounding: %f", sounding);
+
+        // Stop it before its natural end: the fade must be smooth (no click step) and complete.
+        float prev = s.l.back(), worst = 0.0f;
+        for (int chunk = 0; chunk < 10; ++chunk)
+        {
+            s.block (512, [&] {
+                if (chunk == 0)
+                    s.player.stopAudition();
+            });
+            for (float v : s.l)
+            {
+                worst = std::max (worst, std::abs (v - prev));
+                prev = v;
+            }
+        }
+        CHECK (worst < sounding * 0.05f, "stopping the preview clicks: worst step %f at level %f", worst, sounding);
+        s.run (4800);
+        CHECK (std::abs (s.l.back()) < 1e-3f, "stopped one-shot preview is silent: %f", s.l.back());
+        s.silence();
+
+        // The same zone played by MIDI note: note-off must not truncate it.
+        s.block (0, [&] { s.player.noteOn (1, 60, 100); });
+        s.block (0, [&] { s.player.noteOff (1, 60); });
+        CHECK (near (s.steady(), 0.5f), "MIDI one-shot ignores note-off");
+        s.silence();
+
+        // Replacing a one-shot preview fades it out and starts the new one.
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        s.run (4800);
+        s.block (0, [&] { s.player.noteOnZone (idNorm, 100); });
+        CHECK (near (s.steady(), 0.25f), "the new preview replaces the one-shot (which faded)");
+
+        // A preview voice stolen by real notes: stopping afterwards must not touch the
+        // innocent voice that now holds the slot.
+        s.silence();
+        s.block (0, [&] { s.player.noteOnZone (idShot, 100); });
+        s.run (4800);
+        s.block (0, [&] {
+            for (int note = 0; note < 48; ++note) // more voices than the limit: the preview (trigger 0) goes first
+                s.player.noteOn (1, note, 100);
+        });
+        const int soundingBefore = s.player.getSounding();
+        s.block (0, [&] { s.player.stopAudition(); });
+        CHECK (s.player.getSounding() == soundingBefore, "stopping a stolen preview leaves the new voice alone");
+        s.silence();
+    }
+
+    // A short one-shot preview plays to its natural end and leaves no head behind.
+    {
+        Rig s;
+        auto& shortShot = s.zone (makeAudio (4800, 48000.0, [] (int) { return 0.5f; }));
+        shortShot.oneShot = true;
+        const Id idShort = shortShot.id;
+        s.publish();
+        s.block (0, [&] { s.player.noteOnZone (idShort, 100); });
+        s.run (2400); // halfway through its 0.1 s
+        CHECK (std::abs (s.l.back()) > 0.1f, "short preview sounding");
+        s.run (48000); // a second: long past its 0.1 s
+        bool shown = false;
+        for (const auto& h : s.player.shownHeads)
+            shown = shown || h.zone.load () == idShort;
+        CHECK (! shown, "no head remains for the ended preview");
+        CHECK (std::abs (s.l.back()) < 1e-3f, "ended preview is silent");
+    }
+}
+
+//==============================================================================
 void pitch()
 {
     auto tone = [] (double hz, double rate) {
@@ -1154,7 +1273,7 @@ int main (int argc, char** argv)
     dir = juce::File::createTempFile ("flayr-chop-engine");
     dir.createDirectory();
     chop::setSampleLibraryFolderForTests (dir.getChildFile ("Samples"));
-    const std::pair<const char*, void (*)()> tests[] = { { "mapping", mapping }, { "crossfades", crossfades }, { "roundRobin", roundRobin }, { "pitch", pitch },
+    const std::pair<const char*, void (*)()> tests[] = { { "mapping", mapping }, { "crossfades", crossfades }, { "roundRobin", roundRobin }, { "audition", audition }, { "pitch", pitch },
                                                          { "quality", quality }, { "ranges", ranges }, { "envelope", envelope }, { "ledger", ledger },
                                                          { "stealing", stealing }, { "torture", torture } };
     for (const auto& [name, test] : tests)

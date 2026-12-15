@@ -241,6 +241,11 @@ if(FLAYR_CHOP_BUILD_TESTS)
     target_include_directories(track_tabs_test PRIVATE Source)
     add_test(NAME track_tabs_test COMMAND track_tabs_test)
 
+    # The wave editor's zero-crossing snap (Source/ui/WaveEdit.h), likewise header-only maths.
+    add_executable(wave_edit_test tests/wave_edit_test.cpp)
+    target_include_directories(wave_edit_test PRIVATE Source)
+    add_test(NAME wave_edit_test COMMAND wave_edit_test)
+
     # Project save/restore through the real processor.
     juce_add_console_app(processor_state_test PRODUCT_NAME "processor_state_test")
     target_sources(processor_state_test PRIVATE tests/processor_state_test.cpp ${FLAYR_CHOP_SOURCES})
