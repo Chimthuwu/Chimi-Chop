@@ -52,6 +52,11 @@ public:
     static constexpr int barHeight = 68; // shallow: the rows below it need the height on a 1080p screen
 
     std::function<void()> onLoad, onExport, onKit, onPlayToggle, onCancel, onAppearance, onUndo, onRedo, onYouTube, onInit;
+
+    // What a button's menu opens under (the whole bar would put it at the far left, away from the click).
+    juce::Component& initButton() { return initBtn; }
+    juce::Component& exportButton() { return exportBtn; }
+    juce::Component& kitButton() { return kitBtn; }
     std::function<void (bool)> onView; // true: the keymap view
     juce::Rectangle<int> gearBounds() const { return gear.getBounds(); }
 

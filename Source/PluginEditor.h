@@ -50,6 +50,7 @@ public:
     bool keyStateChanged (bool isKeyDown) override;
 
     void refreshAll(); // pulls everything from the processor (also used by the snapshot tool)
+    void initialiseNow(); // what INIT's menu item does (also used by the tools)
 
     // Used by the snapshot tool to capture states that would otherwise need a mouse.
     void setStemView (bool showStems) { wave.setStemView (showStems); refreshAll(); }

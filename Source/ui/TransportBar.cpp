@@ -52,7 +52,7 @@ TransportBar::TransportBar (FlayrChopProcessor& p) : proc (p)
         b->onClick = [this, b] { if (onView) onView (b == &multiBtn); };
     }
     chopBtn.setTooltip ("Pads: slices, pad processing and the track waveform");
-    multiBtn.setTooltip ("Keymap: samples mapped across the keyboard — the same samples, the other view");
+    multiBtn.setTooltip ("Keymap: samples mapped across the keyboard. The same samples, the other view");
     chopBtn.setToggleState (true, juce::dontSendNotification);
 
     addAndMakeVisible (fileLabel);
