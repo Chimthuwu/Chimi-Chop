@@ -146,7 +146,7 @@ StepSequencer::StepSequencer (FlayrChopProcessor& p) : proc (p)
         b.setTooltip (modeTips[i]);
         b.onClick = [this, i] {
             dragMode = (DragMode) i;
-            repaint (stepArea);
+            repaint();
         };
     }
     modeBtns[0].setToggleState (true, juce::dontSendNotification);
@@ -516,6 +516,27 @@ void StepSequencer::paint (juce::Graphics& g)
     drawPanel (g, getLocalBounds(), cardRadius, false, &proc.theme);
     const auto& theme = proc.theme;
     const int active = proc.isSequenceRunning() ? proc.getSequenceStep() : -1;
+    const float globalGate = proc.getSequenceGate();
+    const auto velColour = theme.accent(), gateColour = theme.stepGate(), noteColour = theme.stepNote();
+
+    // Pitch of every playing step (a pad's own note, or the step's note), so the pink dashes span the
+    // row's lowest to highest note like a piano roll.
+    std::array<int, Sequence::numSteps> pitch {};
+    int lo = 128, hi = -1;
+    for (int s = 0; s < Sequence::numSteps; ++s)
+    {
+        const auto st = proc.getStep (s);
+        pitch[(size_t) s] = st.pad >= 0 ? proc.getPadNote (st.pad) : (int) st.note;
+        if (st.plays())
+        {
+            lo = juce::jmin (lo, pitch[(size_t) s]);
+            hi = juce::jmax (hi, pitch[(size_t) s]);
+        }
+    }
+
+    // All three lanes show at once; the one the current drag mode edits is drawn brightest.
+    const bool velFocus = dragMode == DragMode::Velocity, keyFocus = dragMode == DragMode::PadKey,
+               gateFocus = dragMode == DragMode::Gate;
 
     for (int s = 0; s < Sequence::numSteps; ++s)
     {
@@ -525,36 +546,78 @@ void StepSequencer::paint (juce::Graphics& g)
         if (b.isEmpty())
             continue;
 
+        g.setColour (plays ? (s == active ? velColour.withAlpha (0.16f) : surfaceSunken.brighter (0.06f)) : surfaceSunken);
+        g.fillRoundedRectangle (b, 4.0f);
+
+        const auto body = b.reduced (2.0f);
+        const float gateH = juce::jlimit (3.0f, 6.0f, body.getHeight() * 0.07f);
+        auto lanes = body.withTrimmedBottom (gateH + 2.0f);
+        // Rows from the top: the step number, the name, then the pitch lane down to the gate bar.
+        const auto inner = b.reduced (4.0f, 2.0f);
+        const auto numberRow = inner.withHeight (10.0f);
+        const auto nameRow = inner.withTrimmedTop (numberRow.getHeight()).withHeight (13.0f);
+        const float nameBottom = nameRow.getBottom();
+
         if (plays)
         {
-            g.setColour (s == active ? theme.accent().withAlpha (0.22f) : surfaceSunken.brighter (0.06f));
-            g.fillRoundedRectangle (b, 4.0f);
-            // The fill is the quantity the current drag mode edits: velocity, or the gate as a
-            // plain fraction of the cell (in PAD/KEY mode the velocity fill stays, as reference).
-            const float h = dragMode == DragMode::Gate
-                                ? b.getHeight() * st.gateFraction (proc.getSequenceGate())
-                                : b.getHeight() * (0.25f + 0.75f * (float) st.velocity / 127.0f);
-            g.setColour (s == active ? theme.accent().withAlpha (0.55f) : theme.accent().withAlpha (0.28f));
-            g.fillRoundedRectangle (b.withTop (b.getBottom() - h).reduced (1.0f), 3.0f);
-        }
-        else
-        {
-            g.setColour (surfaceSunken);
-            g.fillRoundedRectangle (b, 4.0f);
+            // Velocity: a fill rising from the bottom.
+            const float vh = lanes.getHeight() * (0.15f + 0.85f * (float) st.velocity / 127.0f);
+            const float va = s == active ? 0.55f : (velFocus ? 0.34f : 0.2f);
+            g.setColour (velColour.withAlpha (va));
+            g.fillRoundedRectangle (lanes.withTop (lanes.getBottom() - vh), 3.0f);
+
+            // Gate: a bar along the bottom, as long as the note is held. Following the global gate
+            // draws it a little softer than a step's own.
+            const auto track = body.withTop (body.getBottom() - gateH);
+            g.setColour (theme.borderSoft());
+            g.fillRoundedRectangle (track, gateH * 0.5f);
+            const float gf = juce::jlimit (0.0f, 1.0f, st.gateFraction (globalGate));
+            const float ga = (gateFocus ? 1.0f : 0.8f) * (st.gate >= 0 ? 1.0f : 0.7f);
+            g.setColour (gateColour.withAlpha (ga));
+            g.fillRoundedRectangle (track.withWidth (juce::jmax (gateH, track.getWidth() * gf)), gateH * 0.5f);
+
+            // Pad / key: a pink dash at the step's pitch within the row's range, below the name.
+            const auto band = lanes.withTrimmedTop (nameBottom - lanes.getY()).reduced (0.0f, 2.0f);
+            const float t = hi > lo ? (float) (pitch[(size_t) s] - lo) / (float) (hi - lo) : 0.5f;
+            const float y = band.getBottom() - t * band.getHeight();
+            const float dashH = keyFocus ? 4.0f : 3.0f;
+            g.setColour (noteColour.withAlpha (keyFocus ? 1.0f : 0.85f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (band.getX() + 2.0f, y - dashH * 0.5f, band.getWidth() - 4.0f, dashH),
+                                    dashH * 0.5f);
         }
 
         g.setColour (s == selected ? theme.accent() : (s % 4 == 0 ? theme.border() : theme.borderSoft()));
         g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, s == selected ? 2.0f : 1.0f);
 
-        auto inner = b.reduced (4.0f, 2.0f);
         g.setColour (dim.withAlpha (0.75f));
         g.setFont (font (textMicro - 0.5f, true));
-        g.drawText (juce::String (s + 1), inner.removeFromTop (10.0f), juce::Justification::topLeft, false);
+        g.drawText (juce::String (s + 1), numberRow, juce::Justification::topLeft, false);
 
-        g.setColour (plays ? text : dim);
         g.setFont (font (plays ? 11.0f : 9.5f, plays));
         const juce::String name = st.pad >= 0 ? padLabel (st.pad) : noteName (juce::jlimit (0, 127, (int) st.note));
-        g.drawText (plays ? name : juce::String ("+"), inner, juce::Justification::centred, true);
+        const auto label = plays ? name : juce::String ("+");
+        const auto labelArea = plays ? nameRow : inner;
+        if (plays) // a dark halo keeps the name readable over the velocity fill
+        {
+            g.setColour (bgDeep.withAlpha (0.7f));
+            g.drawText (label, labelArea.translated (1.0f, 1.0f), juce::Justification::centred, true);
+        }
+        g.setColour (plays ? text : dim);
+        g.drawText (label, labelArea, juce::Justification::centred, true);
+    }
+}
+
+void StepSequencer::paintOverChildren (juce::Graphics& g)
+{
+    // Each drag-mode button carries its lane's colour, so the buttons double as the legend.
+    const juce::Colour colours[] = { proc.theme.accent(), proc.theme.stepNote(), proc.theme.stepGate() };
+    for (size_t i = 0; i < modeBtns.size(); ++i)
+    {
+        const auto r = modeBtns[i].getBounds().toFloat();
+        if (r.isEmpty() || ! modeBtns[i].isVisible())
+            continue;
+        g.setColour (colours[i].withAlpha (modeBtns[i].getToggleState() ? 1.0f : 0.55f));
+        g.fillRoundedRectangle (r.getX() + 8.0f, r.getBottom() - 4.0f, r.getWidth() - 16.0f, 2.0f, 1.0f);
     }
 }
 } // namespace ui

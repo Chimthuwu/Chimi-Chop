@@ -132,6 +132,11 @@ public:
     juce::Colour waveformAt (float proportion) const;
     std::vector<juce::Colour> waveformLut (int entries) const;
 
+    // The step row's three lanes, told apart at a glance whatever the waveform setting: velocity is
+    // the accent, gate the gradient's purple-pink, the pad/key the gradient's pink.
+    juce::Colour stepGate() const { return stepGateColour; }
+    juce::Colour stepNote() const { return stepNoteColour; }
+
     // Surfaces and hairlines after the contrast setting; the graphite hue stays put.
     juce::Colour panel() const { return panelColour; }
     juce::Colour panelSunken() const { return sunkenColour; }
@@ -152,6 +157,7 @@ private:
     std::array<juce::Colour, 8> padColours {};
     std::array<juce::Colour, 6> stemColours {};
     std::array<juce::Colour, 5> waveColours {};
+    juce::Colour stepGateColour, stepNoteColour;
     static constexpr std::array<float, 5> waveStops { 0.0f, 0.3f, 0.6f, 0.85f, 1.0f };
 };
 

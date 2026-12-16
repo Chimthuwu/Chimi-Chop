@@ -7,8 +7,10 @@ namespace ui
 {
 // The step row: sixteen steps that play a pad (a slice is a pad) or, when a step names no pad, a
 // MIDI note (so the multisampler can play it). The built-in rhythms fill it as presets; push a step
-// to add it or take it out. Dragging a step edits one thing at a time, chosen by the VELOCITY /
-// PAD-KEY / GATE mode selector: velocity, the pad or key it plays, or how long it is held. The
+// to add it or take it out. Every step shows its velocity (cyan fill), pitch (pink dash, scaled to the
+// row's range) and gate (purple-pink bar) at once. Dragging a step edits one thing at a time, chosen
+// by the VELOCITY / PAD-KEY / GATE mode selector: velocity, the pad or key it plays, or how long it is
+// held. The
 // selected step's pad, note, length and velocity can still be set precisely below. It runs in time
 // with the host, like the patterns used to.
 class StepSequencer : public juce::Component
@@ -18,6 +20,7 @@ public:
     ~StepSequencer() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
