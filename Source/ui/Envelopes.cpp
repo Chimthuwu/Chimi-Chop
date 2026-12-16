@@ -623,6 +623,10 @@ void Modulators::paintScope (juce::Graphics& g, const Card& c)
 
     chop::ms::Osc osc;
     osc.wave = juce::jlimit (0, chop::ms::numWaves - 1, (int) shown[(size_t) idOf (0, Wave)]);
+    osc.rateHz = shown[(size_t) idOf (0, Rate)];
+    osc.sync = shown[(size_t) idOf (0, Sync)] >= 0.5f;
+    osc.division = juce::jlimit (0, (int) chop::ms::kSyncBeats.size() - 1, (int) shown[(size_t) idOf (0, Division)]);
+    const double bpm = proc.getHostBpm() > 0.0 ? proc.getHostBpm() : proc.getTargetBpm() > 0.0 ? proc.getTargetBpm() : 120.0;
     const float phase = wide ? shownPhase : -1.0f;
     const bool running = phase >= 0.0f;
     const auto plot = r.reduced (5.0f, 4.0f);
@@ -630,8 +634,10 @@ void Modulators::paintScope (juce::Graphics& g, const Card& c)
     g.setColour (theme.borderSoft());
     g.drawHorizontalLine ((int) mid, plot.getX(), plot.getRight());
 
-    // Two cycles. Running, they scroll so that the right edge is now; stopped, they start at 0.
-    constexpr double cycles = 2.0;
+    // One second of it, so the rate shows as how many cycles fit (synced: at the tempo). Running,
+    // it scrolls so that the right edge is now; stopped, it starts at 0.
+    const double cps = osc.cyclesPerSecond (bpm);
+    const double cycles = juce::jlimit (0.05, 40.0, std::isfinite (cps) ? cps : 2.0);
     chop::ms::ModRunner at;
     auto valueAt = [&] (float x) {
         const double t = (x - plot.getX()) / plot.getWidth();
@@ -640,7 +646,7 @@ void Modulators::paintScope (juce::Graphics& g, const Card& c)
         return at.value (osc, false);
     };
     juce::Path wave, fill;
-    const int steps = juce::jmax (2, (int) plot.getWidth());
+    const int steps = juce::jmax (2, (int) plot.getWidth() * 2); // two points a pixel: fast rates stay crisp
     for (int i = 0; i <= steps; ++i)
     {
         const float x = plot.getX() + plot.getWidth() * (float) i / (float) steps;
@@ -660,6 +666,9 @@ void Modulators::paintScope (juce::Graphics& g, const Card& c)
     g.fillPath (fill);
     g.setColour (colour);
     g.strokePath (wave, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (dim.withAlpha (0.8f));
+    g.setFont (font (textMicro - 0.5f, true));
+    g.drawText ("1 s", r.reduced (5.0f, 2.0f), juce::Justification::bottomRight, false);
     if (running)
     {
         const juce::Point<float> now (plot.getRight(), mid - amp * valueAt (plot.getRight()));
@@ -706,6 +715,7 @@ void Modulators::update()
         return;
     const bool relayout = shown[(size_t) idOf (0, Sync)] != now[(size_t) idOf (0, Sync)] || shown[(size_t) idOf (1, Sync)] != now[(size_t) idOf (1, Sync)];
     shown = now;
+    repaint (cards[0].scope); // its wave, rate or sync may be what changed
     const juce::ScopedValueSetter<bool> guard (updating, true);
     for (int o = 0; o < 2; ++o)
     {

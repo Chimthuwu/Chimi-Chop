@@ -1390,6 +1390,18 @@ int main (int argc, char** argv)
             writeShot ("-global");
             e->showModulators (true); // the LFO + RANDOM page, its scope included
             writeShot ("-global-lfo");
+            {
+                // The scope follows the wave and the rate: a saw at 8 Hz is eight ramps in its second.
+                auto set = [&] (const char* id, float v) {
+                    if (auto* prm = proc.apvts.getParameter (id))
+                        prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+                };
+                set ("lfoWave", 2.0f);
+                set ("lfoRate", 8.0f);
+                writeShot ("-global-lfo-saw");
+                set ("lfoWave", 0.0f);
+                set ("lfoRate", 2.0f);
+            }
             e->showModulators (false);
             e->setWorkspaceTab (2);
             writeShot ("-stems-tab");

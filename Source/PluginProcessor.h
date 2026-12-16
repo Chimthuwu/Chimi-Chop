@@ -174,7 +174,7 @@ public:
 
     // INIT: back to how the plug-in starts — no track loaded, default pads, notes, parameters,
     // step row and an empty multisampler on the chopper engine. The appearance theme is kept.
-    // False (with a status message) while a load or separation job is running.
+    // A running job (tracks loading, stems, an export) is cancelled first; INIT doesn't wait.
     bool initialise();
 
     // MIDI note each pad listens to (default C1 + pad). Notes stay unique: assigning one that another

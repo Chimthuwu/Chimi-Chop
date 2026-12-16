@@ -210,6 +210,17 @@ public:
         originals.clear();
         dragEdges = 0;
         dragged = false;
+        if (e.mods.isPopupMenu())
+        {
+            // Right-click: DISTRIBUTE, here. On a sample that isn't selected, that sample first.
+            int edges = 0;
+            if (const Id hit = zoneAt (e.position, false, edges); hit != 0 && owner.selection.count (hit) == 0)
+                owner.select (hit, false);
+            pressed = 0;
+            boxing = false;
+            owner.showDistributeMenu (true);
+            return;
+        }
         const Id hit = zoneAt (e.position, false, dragEdges);
         const bool add = e.mods.isCommandDown() || e.mods.isShiftDown();
         pressed = hit;
@@ -526,6 +537,15 @@ public:
         const auto& zones = owner.instrument().getModel().zones;
         down = hitAt (e.position);
         wasSelected = owner.selection.count (down.zone) > 0;
+        if (e.mods.isPopupMenu())
+        {
+            // Right-click: DISTRIBUTE, here. On a sample that isn't selected, that sample first.
+            if (down.zone != 0 && ! wasSelected)
+                owner.select (down.zone, false);
+            down = {};
+            owner.showDistributeMenu (true);
+            return;
+        }
         if (down.zone == 0)
         {
             owner.select (0, false);
@@ -1212,7 +1232,7 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     };
 
     addAndMakeVisible (distributeBtn);
-    distributeBtn.setTooltip ("Give the selected samples equal key or velocity ranges (all samples if none are selected)");
+    distributeBtn.setTooltip ("Give the selected samples equal key or velocity ranges (all samples if none are selected). Right-click the map or the list for the same menu.");
     distributeBtn.onClick = [this] { showDistributeMenu(); };
 
     auto setUpLabel = [this] (juce::Label& l, float size, bool bold, juce::Colour c) {
@@ -2359,10 +2379,10 @@ std::vector<ms::Zone> MultiPanel::zonesToDistribute() const
     return chosen;
 }
 
-void MultiPanel::showDistributeMenu()
+void MultiPanel::showDistributeMenu (bool atMouse)
 {
     const auto zones = zonesToDistribute();
-    if (zones.empty())
+    if (zones.size() < 2) // the button is disabled then too: one sample has nothing to share out
         return;
     int lo = 127, hi = 0;
     for (const auto& z : zones)
@@ -2385,7 +2405,9 @@ void MultiPanel::showDistributeMenu()
     if (apart)
         m.addItem (6, "Select: put them all on " + noteName (onto.lo) + (onto.hi > onto.lo ? " to " + noteName (onto.hi) : juce::String()) + ", the knob picks one");
     m.addItem (5, "Select: the knob picks between samples on the same keys");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (distributeBtn),
+    auto options = juce::PopupMenu::Options();
+    options = atMouse ? options.withMousePosition() : options.withTargetComponent (distributeBtn);
+    m.showMenuAsync (options,
                      [panel = juce::Component::SafePointer<MultiPanel> (this), lo, hi] (int choice) {
                          if (panel == nullptr || choice == 0)
                              return;
