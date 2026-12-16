@@ -45,7 +45,7 @@ stems you want.
 - **Multisampler.** Press **KEYMAP** to see the same instrument as a key map: your chops are
   its first samples, on their pads' notes, still following the tempo, stems and pad effects. Drop more
   samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
-  view, **DISTRIBUTE** for even key, velocity or select ranges, **TUNE** (semitones) and **FINE**
+  view, **DISTRIBUTE** (or right-click the map or list) for even key, velocity or select ranges, **TUNE** (semitones) and **FINE**
   (cents) per sample, start, end, play start, one-shot
   and loop (with crossfade, or ping-pong) per sample, edit points that snap to zero crossings
   (Ctrl/Cmd-drag for fine moves), double-click to hear one sample on its own, and envelopes, glide, pitch wheel and poly or

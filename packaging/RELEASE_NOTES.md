@@ -1,6 +1,14 @@
-Chimi Chop 1.4.0
+Chimi Chop 1.4.1
 
-A multisampler built in, several tracks at once, and a step sequencer you can edit. Download the Windows installer or the portable zip below; the Linux package is attached too.
+Fixes for 1.4.0, and a shortcut in the keymap. Download the Windows installer or the portable zip below; the Linux package is attached too. Installing over 1.4.0 keeps your projects and settings.
+
+- **INIT works straight away.** In 1.4.0 it did nothing while a job was running: the standalone reopens your last session at launch and loads its tracks one by one, and INIT waited for all of them. It now cancels whatever is running (loading, stems or an export) and resets.
+- **The LFO graph follows the wave and rate.** It changes as soon as you pick another wave or turn RATE, even before the LFO moves anything, and shows one second of it: 2 Hz is two cycles, 8 Hz is eight.
+- **Right-click to DISTRIBUTE.** Right-click the keymap's map or list for the DISTRIBUTE menu, at the pointer.
+
+## New in 1.4
+
+A multisampler built in, several tracks at once, and a step sequencer you can edit.
 
 - **Multisampler.** Press **KEYMAP** above the pads: your chops are its first samples, on their pads' notes. Drop more samples on a key or a pad and they take turns (round robin), layer, split by velocity, or wait for the **SELECT** knob to pick one, even while a note is held. See them as a map over the keyboard or as a list, and **DISTRIBUTE** keys, velocities or SELECT evenly.
 - **Per-sample editing.** **TUNE** (semitones) and **FINE** (cents) for each sample without moving its keys; start, end and play start for every sample, one-shot or loop, with a crossfade or ping-pong. Edit points snap to zero crossings so loops don't click; hold Ctrl while dragging for fine moves. Double-click a sample to hear it on its own.
