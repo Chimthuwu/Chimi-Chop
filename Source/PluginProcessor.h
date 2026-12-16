@@ -51,7 +51,9 @@ public:
     // A saved state as XML, or nullptr if it breaks any limit untrusted project data must keep to
     // (size, nesting, no DTDs). Pure; safe on any thread.
     static std::unique_ptr<juce::XmlElement> parseState (const void* data, int sizeInBytes);
-    static constexpr int kMaxStateBytes = 256 * 1024; // a full project with long paths is ~30 KB
+    // Projects past this are refused unread. A full chopper project is ~30 KB; a full keymap (256
+    // samples, longest names, every per-sample setting) with the longest file paths comes to ~260 KB.
+    static constexpr int kMaxStateBytes = 320 * 1024;
     static constexpr int kMaxStateElements = 512;    // a full project is ~100
     static constexpr int kMaxStateDepth = 8;         // a full project is 3
     static constexpr int kMaxStateEntities = 4096;   // '&': a full project has one per '&', '<', '"' in its paths

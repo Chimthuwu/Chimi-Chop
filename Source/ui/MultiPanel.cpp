@@ -1349,6 +1349,15 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     knobs.back()->slider.setSkewFactorFromMidPoint (-6.0);
     addKnob ("PAN", -100, 100, 1, 0, false, [] (const Zone& z) { return z.pan * 100.0; }, [] (Zone& z, double v) { z.pan = (float) (v / 100.0); }, "Left to right");
     knobs.back()->slider.getProperties().set ("bipolar", true);
+    addKnob ("TUNE", -24, 24, 1, 0, false, [] (const Zone& z) { return z.semis; }, [] (Zone& z, double v) { z.semis = (float) v; },
+             "This sample's pitch, in semitones, without moving its keys");
+    knobs.back()->slider.getProperties().set ("bipolar", true);
+    knobs.back()->slider.textFromValueFunction = [] (double v) {
+        const int st = (int) std::lround (v);
+        return (st > 0 ? "+" : "") + juce::String (st) + " st";
+    };
+    knobs.back()->slider.valueFromTextFunction = [] (const juce::String& s) { return (double) s.retainCharacters ("-0123456789").getIntValue(); };
+    knobs.back()->slider.updateText();
     addKnob ("FINE", -100, 100, 0.1, 0, false, [] (const Zone& z) { return z.cents; }, [] (Zone& z, double v) { z.cents = (float) v; }, "Fine tune, in cents");
     knobs.back()->slider.getProperties().set ("bipolar", true);
     addKnob ("TRACK", 0, 200, 1, 100, false, [] (const Zone& z) { return z.tracking * 100.0; }, [] (Zone& z, double v) { z.tracking = (float) (v / 100.0); },

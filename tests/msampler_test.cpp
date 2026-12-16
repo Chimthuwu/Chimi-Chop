@@ -128,6 +128,7 @@ void editing()
     z.velocity = { 0, 300, 0, 0 };
     z.select = { NAN, INFINITY, -1.0f, 9.0f };
     z.cents = NAN;
+    z.semis = 99.0f;
     z.gainDb = 1.0e30f;
     z.pan = -INFINITY;
     z.tracking = -5.0f;
@@ -138,7 +139,7 @@ void editing()
     CHECK (c != nullptr && c->asset == 0 && c->uiGroup == 0 && c->mappingGroup == 0 && c->roundRobin == 0 && c->layer == 0, "dangling references kept");
     CHECK (c->key.lo == 90 && c->key.hi == 90 && c->key.fadeIn == 0 && c->velocity.lo == 1 && c->velocity.hi == 127, "ranges");
     CHECK (c->select.lo == 0.0f && c->select.hi == 1.0f && c->select.fadeIn == 0.0f && c->select.fadeOut == 1.0f, "select range");
-    CHECK (c->cents == 0.0f && c->gainDb == 24.0f && c->pan == 0.0f && c->tracking == 0.0f && c->start == 0 && c->end == kMaxFrame, "values");
+    CHECK (c->semis == 24.0f && c->cents == 0.0f && c->gainDb == 24.0f && c->pan == 0.0f && c->tracking == 0.0f && c->start == 0 && c->end == kMaxFrame, "values");
 
     for (int i = 1; i < kMaxZones; ++i)
         CHECK (m.addZone ({}) != 0, "zone %d refused", i);
@@ -556,6 +557,7 @@ Model fullModel (bool longPaths)
         z.velocity = { 100, 127, 13, 14 };
         z.select = { 0.1111f, 0.9999f, 0.1234f, 0.4321f };
         z.root = 127;
+        z.semis = (float) (i % 49 - 24);
         z.cents = -99.99f;
         z.tracking = 1.2345f;
         z.gainDb = -12.345f;
