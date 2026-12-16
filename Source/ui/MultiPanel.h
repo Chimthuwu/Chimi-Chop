@@ -103,7 +103,7 @@ private:
     void editPads (const std::vector<Zone>&);
     std::vector<Id> stackOf (const Zone&) const; // all that share its keys
     void stepStack (int by);
-    void showDistributeMenu();
+    void showDistributeMenu (bool atMouse = false); // atMouse: a right-click on the map or the list
     std::vector<Zone> zonesToDistribute() const;
     Id zoneOnKey (int note, bool alone) const; // alone: only one that has no other keys
     Join joinMode() const;
