@@ -989,6 +989,29 @@ static void testInitialise (const juce::File& wav)
         CHECK (! cue && sample.getProperty ("path").toString().isEmpty(),
                "init: the missing project's pads and path are gone (path '%s')", sample.getProperty ("path").toString().toRawUTF8());
     }
+
+    // INIT straight after a project opens, while its track is still loading (the standalone reopens
+    // the last session at launch): it cancels the load, and the track doesn't come back afterwards.
+    {
+        juce::MemoryBlock project;
+        {
+            auto source = std::make_unique<FlayrChopProcessor>();
+            source->prepareToPlay (48000.0, 256);
+            CHECK (loadTrack (*source, wav), "init: the project to reopen loaded");
+            source->getStateInformation (project);
+        }
+        auto reopened = std::make_unique<FlayrChopProcessor>();
+        reopened->prepareToPlay (48000.0, 256);
+        reopened->setStateInformation (project.getData(), (int) project.getSize());
+        CHECK (reopened->getBusy() != FlayrChopProcessor::Busy::None, "init: the reopened project is still loading its track");
+        CHECK (reopened->initialise(), "init: runs while a project's track is loading");
+        CHECK (reopened->getBusy() == FlayrChopProcessor::Busy::None, "init: the load is cancelled");
+        waitIdle (*reopened);
+        pump (1.0);
+        CHECK (! reopened->hasSample() && reopened->getTracks().empty(),
+               "init: the cancelled track does not come back (%d tracks)", (int) reopened->getTracks().size());
+        CHECK (reopened->initialise(), "init: and again, once idle");
+    }
 }
 
 // Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.

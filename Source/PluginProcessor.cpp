@@ -2026,13 +2026,20 @@ void FlayrChopProcessor::clearHistory()
 
 bool FlayrChopProcessor::initialise()
 {
-    // Only a running job holds INIT up. A project waiting for a sample that has gone (the standalone
-    // reopens the last session at launch) waits for a relink that may never come: INIT clears it.
-    if (busy != Busy::None)
+    // INIT never waits for anything. A running job (a project's tracks loading one after another,
+    // stems, an export) is cancelled and its results, which belong to what INIT clears, are dropped.
+    // Every job checks cancelJob between stages, so the wait here is short; the destructor stops the
+    // worker the same way. A project waiting for a sample that has gone (the standalone reopens the
+    // last session at launch) waits for a relink that may never come: INIT clears that too.
+    cancelJob = true;
+    worker.reset();
+    cancelJob = false;
     {
-        setStatus ("INIT waits for the current job to finish");
-        return false;
+        std::lock_guard<std::mutex> lock (inboxMutex);
+        inbox.clear(); // only the worker posts here, and it has stopped
     }
+    busy = Busy::None;
+    ++loadGeneration;
 
     const auto savedTheme = theme.getSettings();
 
