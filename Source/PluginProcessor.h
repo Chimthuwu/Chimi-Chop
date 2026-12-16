@@ -51,7 +51,9 @@ public:
     // A saved state as XML, or nullptr if it breaks any limit untrusted project data must keep to
     // (size, nesting, no DTDs). Pure; safe on any thread.
     static std::unique_ptr<juce::XmlElement> parseState (const void* data, int sizeInBytes);
-    static constexpr int kMaxStateBytes = 256 * 1024; // a full project with long paths is ~30 KB
+    // Projects past this are refused unread. A full chopper project is ~30 KB; a full keymap (256
+    // samples, longest names, every per-sample setting) with the longest file paths comes to ~260 KB.
+    static constexpr int kMaxStateBytes = 320 * 1024;
     static constexpr int kMaxStateElements = 512;    // a full project is ~100
     static constexpr int kMaxStateDepth = 8;         // a full project is 3
     static constexpr int kMaxStateEntities = 4096;   // '&': a full project has one per '&', '<', '"' in its paths
@@ -209,11 +211,15 @@ public:
     double getHostBpm() const { return hostBpm.load(); }
 
     void triggerFromUI (int note, bool on); // computer-keyboard performance keys
-    // The multisampler editor's own notes; velocity 0 releases. Dropped while the chopper is selected.
+    // The keymap editor's own notes; velocity 0 releases.
     void triggerMultiFromUI (int note, int velocity);
     // Audition one zone on its own (the editor's double-click): exactly that zone sounds, at its
-    // root pitch. Velocity 0 stops the preview. Dropped while the chopper is selected.
+    // root pitch. Velocity 0 stops the preview.
     void triggerMultiAudition (chop::ms::Id zone, int velocity);
+    // Which editor view is showing (the editor writes it; pad faces read it).
+    std::atomic<bool> keymapView { false };
+    bool isKeymapView() const { return keymapView.load (std::memory_order_relaxed); }
+    void setKeymapView (bool on) { keymapView.store (on, std::memory_order_relaxed); }
     // Keys held on the multisampler, from anywhere: for display.
     std::array<std::atomic<bool>, 128> multiKeysDown {};
     const auto& getMultiHeads() const { return multiPlayer.shownHeads; } // where its voices are, for display
@@ -221,7 +227,7 @@ public:
     // While the multisampler plays, a pad shows its samples: set by its editor (message thread).
     std::function<void (int pad, ui::PadFace&, juce::Graphics&)> multiPadFace;
     void triggerPadFromUI (int pad, bool on); // absolute pad audition
-    bool padPlaysMulti (int pad) const;        // the multisampler is on and something of it plays on the pad
+    bool padPlaysMulti (int pad) const;        // a key mapping plays on this pad's note (or names this pad)
 
     // Current audio for exports and drag-out (message thread).
     const chop::Rendered* currentRender() const { return rendered.get(); }
@@ -243,7 +249,12 @@ public:
     int bank = 0;
     int chopModeUI = 0, chopCountUI = 16;
     bool snapUI = true;
-    bool followMidiUI = true; // Follow MIDI: a pad played from the host's MIDI becomes the selected pad
+    // Follow MIDI: a pad played from the host's MIDI becomes the selected pad. Off by default, so a
+    // playing pattern doesn't pull the editor away from the pad being tweaked.
+    bool followMidiUI = false;
+    // The instrument LFO's place in its cycle (0..1), for the editor's scope; -1 while it moves nothing
+    // and so doesn't run. Written by the audio thread every block.
+    std::atomic<float> lfoPhaseUI { -1.0f };
 
     // The live palette for this instance. Message thread only: it is written by the appearance panel
     // and the project-state restore, read by every UI component and by the LookAndFeel.
@@ -416,12 +427,12 @@ private:
     int snapshotTicks = 0;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);
 
-    // The multisampler beside the pads. The host's notes go to one of the two engines; both always
-    // render, so what was playing rings out after a change.
+    // The key mappings beside the pads: one instrument. The host's notes go to both (see
+    // routeMidi), and both always render.
     chop::ms::Instrument multisampler;
     chop::ms::Player multiPlayer; // after the instrument: its voices go first
-    chop::ms::Engine playingEngine = chop::ms::Engine::Chopper; // audio thread
-    juce::MidiBuffer multiMidi;                                 // the host's, while the chopper gets none of its notes
+    juce::MidiBuffer multiMidi;   // the host's notes for the mappings, plus the row's note steps
+    juce::MidiBuffer routeScratch; // routeMidi's filtered pad copy, kept for its capacity
     std::array<std::array<float, 256>, 2> multiScratch {};
     std::atomic<float>*rawMultiGain = nullptr, *rawMultiSelect = nullptr, *rawMultiPlay = nullptr, *rawMultiVelocity = nullptr, *rawMultiMono = nullptr, *rawMultiGlide = nullptr, *rawMultiBend = nullptr, *rawMultiLive = nullptr, *rawMultiPitch = nullptr, *rawMultiAttack = nullptr, *rawMultiRelease = nullptr;
     static constexpr std::array<const char*, 15> kMultiShapeIds { "msDecay", "msSustain", "msCutoff", "msResonance", "msHighPass", "msFilterEnv", "msFilterAttack",
@@ -473,7 +484,9 @@ private:
     std::atomic<int> sequencePreset { 0 }, sequenceRate { 1 }, sequenceStep { -1 }, sequencePadCount { 0 };
     std::atomic<bool> sequenceRunning { false };
     std::atomic<float> sequenceGate { 0.8f };
-    std::array<std::atomic<uint32_t>, chop::Sequence::numSteps> sequenceData {};
+    std::array<std::atomic<uint64_t>, chop::Sequence::numSteps> sequenceData {};
+    static_assert (std::atomic<uint64_t>::is_always_lock_free, "a step is read on the audio thread");
+    chop::StepDice stepDice; // audio thread: each step's CHANCE
     std::array<std::atomic<int>, chop::kNumPads> sequencePads {};
     std::array<StepOff, 64> stepOffs {};
     chop::ms::ModRunner stepLfo, stepRandom; // the instrument's, sampled for the row

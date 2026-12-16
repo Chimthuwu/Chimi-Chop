@@ -136,8 +136,10 @@ private:
         juce::ComboBox division;
         std::vector<std::unique_ptr<Knob>> knobs; // rate (and smooth), then the amounts
         juce::Rectangle<int> area;
+        juce::Rectangle<int> scope; // the LFO's: its wave, scrolling past while it runs
     };
-    void timerCallback() override { update(); }
+    void timerCallback() override;
+    void paintScope (juce::Graphics&, const Card&);
     Knob& addKnob (Card&, int id, const juce::String& name, juce::NormalisableRange<double>, const juce::String& unit, const juce::String& tip);
 
     FlayrChopProcessor& proc;
@@ -145,6 +147,7 @@ private:
     bool wide;
     std::array<Card, 2> cards;
     std::array<float, numIds> shown {};
+    float shownPhase = -2.0f; // the instrument LFO's place last painted; -1 while it isn't running
     bool updating = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Modulators)

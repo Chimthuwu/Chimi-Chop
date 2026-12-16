@@ -218,12 +218,12 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     setLookAndFeel (&lnf);
 
     addAndMakeVisible (transport);
-    transport.onLoad = [this] { if (multiOpen) multi.chooseFiles(); else choosFile(); };
+    transport.onLoad = [this] { if (keymapOpen) multi.chooseFiles(); else choosFile(); };
     transport.onExport = [this] { showExportMenu(); };
     transport.onKit = [this] { showKitMenu(); };
     transport.onPlayToggle = [this] { togglePlay(); };
-    transport.onUndo = [this] { if (multiOpen) multi.undo(); else proc.undo(); refreshAll(); };
-    transport.onRedo = [this] { if (multiOpen) multi.redo(); else proc.redo(); refreshAll(); };
+    transport.onUndo = [this] { if (keymapOpen) multi.undo(); else proc.undo(); refreshAll(); };
+    transport.onRedo = [this] { if (keymapOpen) multi.redo(); else proc.redo(); refreshAll(); };
     transport.onCancel = [this] { proc.cancelWork(); };
 
     addAndMakeVisible (analysis);
@@ -306,11 +306,13 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
                 bank->grid.refresh();
         inspector.refresh();
     };
-    transport.onEngine = [this] (bool useMulti) {
-        proc.getMultisampler().setEngine (useMulti ? ms::Engine::Multisampler : ms::Engine::Chopper);
-        syncEngine();
-        if (multiOpen)
-            multi.startFromChops(); // the chopped track is its first sample
+    transport.onView = [this] (bool useKeymap) { setKeymapView (useKeymap); };
+    multi.onEditSlice = [this] (int pad) {
+        // The same slice, in the waveform it was chopped from: cues edited there reach the zone
+        // through the pads (followPads), so both views keep showing one region.
+        proc.showTrack (proc.trackOfPad (pad));
+        proc.select (pad, false);
+        setKeymapView (false);
         refreshAll();
     };
     transport.onInit = [this] {
@@ -334,7 +336,7 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
                              safe->setWorkspaceTab (0);
                              safe->wave.resetView();
                              safe->refreshAll();
-                             safe->syncEngine();
+                             safe->syncView();
                          });
     };
 
@@ -362,7 +364,7 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
     }
     refreshAll();
     wave.resetView();
-    syncEngine();
+    syncView();
     startTimerHz (30);
 }
 
@@ -474,7 +476,7 @@ void FlayrChopEditor::refreshAll()
     waveTools.setViewButtons (canShowStems, wave.isStemView());
     waveTools.setSnap (proc.snapUI);
     trackTabs.refresh();
-    overview.setVisible (proc.hasSample() && ! multiOpen); // no hollow navigation strip before a track exists
+    overview.setVisible (proc.hasSample() && ! keymapOpen); // no hollow navigation strip before a track exists
     workspace.refresh();
     resized();
 
@@ -531,35 +533,50 @@ void FlayrChopEditor::setYouTubeOpen (bool shouldBeOpen)
     grabKeyboardFocus();
 }
 
-void FlayrChopEditor::syncEngine()
+// The two views of the one instrument. Switching view never changes what sounds: the pads keep
+// playing under the keymap, and the mappings keep playing under the pads.
+void FlayrChopEditor::setKeymapView (bool on)
 {
-    const bool wanted = proc.getMultisampler().getEngine() == ms::Engine::Multisampler;
-    if (wanted == multiOpen)
+    if (on == keymapOpen)
         return;
-    if (wanted)
+    if (on)
     {
         setYouTubeOpen (false);
         for (auto& note : heldNotes)
             if (const int n = std::exchange (note, -1); n >= 0)
                 proc.triggerFromUI (n, false);
         heldKeys.reset();
-        proc.stop(); // the chopper's transport has no button in this view
     }
-    multiOpen = wanted;
-    multi.setActive (multiOpen);
-    transport.setMulti (multiOpen);
+    keymapOpen = on;
+    proc.setKeymapView (on);
+    multi.setActive (on);
+    transport.setKeymapView (on);
     workspace.setTab (ui::WorkspacePanel::Tab::Pad);
-    // It needs more height than the chopper: grow the window if the screen has room.
+    // The keymap needs more height than the waveform: grow the window if the screen has room.
     resized();
     if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()); display != nullptr && getHeight() < lastMinimumHeight)
         setSize (getWidth(), juce::jmin (lastMinimumHeight, display->userArea.getHeight() - 40));
+    if (on)
+        multi.startFromChops(); // each track's slices, brought in once
     refreshAll();
+}
+
+void FlayrChopEditor::syncView()
+{
+    // A restored project can change the saved engine under us: adopt its view once. The view
+    // buttons no longer touch the engine, so this only fires on an external change.
+    const auto engine = proc.getMultisampler().getEngine();
+    if (engineSeen && engine == seenEngine)
+        return;
+    seenEngine = engine;
+    engineSeen = true;
+    setKeymapView (engine == ms::Engine::Multisampler);
 }
 
 void FlayrChopEditor::timerCallback()
 {
-    syncEngine(); // a project can change it too
-    if (multiOpen)
+    syncView(); // a project can change it too
+    if (keymapOpen)
         multi.tick();
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
@@ -634,7 +651,7 @@ void FlayrChopEditor::paint (juce::Graphics& g)
 
 void FlayrChopEditor::paintOverChildren (juce::Graphics& g)
 {
-    if (! fileHover || multiOpen) // the map shows its own drop target
+    if (! fileHover || keymapOpen) // the map shows its own drop target
         return;
     g.setColour (proc.theme.accent().withAlpha (0.10f));
     g.fillRect (getLocalBounds());
@@ -650,7 +667,7 @@ void FlayrChopEditor::resized()
 {
     // Size the constraint against the narrowest supported layout so it remains valid during a drag.
     const int workspaceMinimum = workspace.minimumHeightForWidth (minimumEditorWidth - 28);
-    const int minimumHeight = multiOpen ? multiHeaderHeight + ui::MultiPanel::minimumHeight + workspaceMinimum
+    const int minimumHeight = keymapOpen ? multiHeaderHeight + ui::MultiPanel::minimumHeight + workspaceMinimum
                                         : editorHeaderAndOverview + minimumWaveformHeight + workspaceMinimum;
     if (minimumHeight != lastMinimumHeight)
     {
@@ -668,10 +685,10 @@ void FlayrChopEditor::resized()
     r.removeFromTop (8);
 
     // The multisampler takes the place of the track and its waveform; the pads and tabs stay.
-    multi.setVisible (multiOpen);
-    analysis.setVisible (! multiOpen);
+    multi.setVisible (keymapOpen);
+    analysis.setVisible (! keymapOpen);
     workspace.setVisible (true);
-    if (multiOpen)
+    if (keymapOpen)
     {
         const int gapBelow = compact ? 8 : 10;
         const int lowerHeight = juce::jmax (workspace.minimumHeightForWidth (r.getWidth()),
@@ -718,13 +735,13 @@ void FlayrChopEditor::resized()
     }
     wave.setBounds (r);
     overview.setBounds (overviewArea);
-    if (! multiOpen)
+    if (! keymapOpen)
         workspace.setBounds (lower);
 
-    wave.setVisible (! youtubeOpen && ! multiOpen);
-    waveTools.setVisible (! youtubeOpen && ! multiOpen);
-    trackTabs.setVisible (! youtubeOpen && ! multiOpen && tabsShown);
-    overview.setVisible (! youtubeOpen && ! multiOpen && proc.hasSample());
+    wave.setVisible (! youtubeOpen && ! keymapOpen);
+    waveTools.setVisible (! youtubeOpen && ! keymapOpen);
+    trackTabs.setVisible (! youtubeOpen && ! keymapOpen && tabsShown);
+    overview.setVisible (! youtubeOpen && ! keymapOpen && proc.hasSample());
     youtubePanel.setVisible (youtubeOpen);
     youtubePanel.setBounds (youtubeOpen ? sourceArea : juce::Rectangle<int>());
 
@@ -844,7 +861,7 @@ bool FlayrChopEditor::keyPressed (const juce::KeyPress& k)
         setAppearanceOpen (false);
         return true;
     }
-    if (multiOpen) // none of the pads' keys may reach them from here
+    if (keymapOpen) // none of the pads' keys may reach them from here
         return multi.handleKey (k);
     if (handleReverseKey (k))
         return true;
@@ -958,7 +975,7 @@ void FlayrChopEditor::releasePadKeys()
 
 bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 {
-    if (multiOpen)
+    if (keymapOpen)
         return multi.handleKeyState (isKeyDown, focusIsEditingText());
     releasePadKeys();
     if (! juce::KeyPress::isKeyCurrentlyDown ('R'))
@@ -995,30 +1012,37 @@ bool FlayrChopEditor::keyStateChanged (bool isKeyDown)
 //==============================================================================
 bool FlayrChopEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    return multiOpen || proc.hasSample() ? ui::MultiPanel::canImport (files) : firstAudioFile (files, false) != juce::File();
+    return ui::MultiPanel::canImport (files);
 }
 
+// Every drop lands where it fell, through the one assignment service in the keymap panel:
+// onto a pad, onto the keymap at the key under the cursor, or onto empty pads in order.
+// A drop never switches the view or any engine — there is one instrument to assign to.
 void FlayrChopEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
     fileHover = false;
-    if (multiOpen)
+    hoverPad = -1;
+    highlightDropTarget (-1);
+    const auto point = juce::Point<int> (x, y);
+    const auto global = localPointToGlobal (point);
+
+    if (const int pad = padAtScreen (global); pad >= 0)
     {
-        const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y)));
-        hoverPad = -1;
-        highlightDropTarget (-1);
-        if (pad >= 0)
-            multi.addToPad (files, pad, false);
-        else
-            multi.dropFiles (files, multi.getLocalPoint (this, juce::Point<int> (x, y)));
+        multi.assignToPad (files, pad);
         refreshAll();
         return;
     }
-    hoverPad = -1;
-    highlightDropTarget (-1);
-    // On a pad: the pad's slice and these take turns, in the multisampler.
-    if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad >= 0)
+    if (keymapOpen)
     {
-        addToMulti (files, pad);
+        multi.dropFiles (files, multi.getLocalPoint (this, point));
+        refreshAll();
+        return;
+    }
+    // Onto the pad grid but no pad: fill empty pads from the selected one on, in order.
+    if (pads.isShowing() && pads.getScreenBounds().contains (global))
+    {
+        multi.assignToPads (files, proc.selectedPad);
+        refreshAll();
         return;
     }
     // Anywhere else: each one a track, beside those already here.
@@ -1040,7 +1064,7 @@ bool FlayrChopEditor::isInterestedInTextDrag (const juce::String& text)
 
 void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
 {
-    if (multiOpen)
+    if (keymapOpen)
     {
         multi.setDropHover (multi.getLocalPoint (this, juce::Point<int> (x, y)));
         if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); pad != hoverPad)
@@ -1049,7 +1073,7 @@ void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
             highlightDropTarget (pad);
         }
     }
-    else if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); proc.hasSample() && pad != hoverPad)
+    else if (const int pad = padAtScreen (localPointToGlobal (juce::Point<int> (x, y))); pad != hoverPad)
     {
         hoverPad = pad;
         highlightDropTarget (pad);
@@ -1057,10 +1081,12 @@ void FlayrChopEditor::fileDragMove (const juce::StringArray&, int x, int y)
     }
 }
 
-void FlayrChopEditor::textDropped (const juce::String& text, int, int)
+void FlayrChopEditor::textDropped (const juce::String& text, int x, int y)
 {
     fileHover = false;
-    loadDropped (firstAudioFile (juce::StringArray::fromLines (text), true));
+    const auto f = firstAudioFile (juce::StringArray::fromLines (text), true);
+    if (f.existsAsFile())
+        filesDropped ({ f.getFullPathName() }, x, y); // text drops land where they fell, like files
     repaint();
 }
 
@@ -1068,21 +1094,13 @@ void FlayrChopEditor::loadDropped (const juce::File& f)
 {
     if (! f.existsAsFile())
         return;
-    if (multiOpen)
+    if (keymapOpen)
     {
         multi.dropFiles ({ f.getFullPathName() }, { -1, -1 });
         return;
     }
     wave.viewLen = 0.0;
     proc.loadFile (f); // beside the track on screen once that has slices, else in its place
-}
-
-void FlayrChopEditor::addToMulti (const juce::StringArray& paths, int pad)
-{
-    proc.getMultisampler().setEngine (ms::Engine::Multisampler);
-    syncEngine();
-    multi.addToPad (paths, pad, true);
-    refreshAll();
 }
 
 void FlayrChopEditor::choosFile()

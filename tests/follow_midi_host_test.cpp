@@ -189,6 +189,8 @@ int main()
         };
 
         std::printf ("Follow MIDI default: %d\n", (int) proc.followMidiUI);
+        check (! proc.followMidiUI, "FOLLOW MIDI is off by default");
+        proc.followMidiUI = true; // what follows is the behaviour with it on
         const std::pair<std::vector<std::pair<int, int>>, int> seq[] = {
             { { { 5, 100 } }, 5 },                     // one hit
             { { { 1, 90 }, { 12, 70 } }, 12 },         // two in a block: the last wins
@@ -303,6 +305,39 @@ int main()
             panel.startFromChops();
             check (zoneCount > 0 && proc.getMultisampler().getModel().zones.size() == zoneCount,
                    "entering MULTI again adds no duplicate zones");
+
+            // The assignment service: a batch onto the pad grid fills empty pads in order, and
+            // assigning the same file again reuses its one asset instead of importing a copy.
+            const auto third = writeClicks (dir.getChildFile ("third.wav"), 3.0);
+            std::vector<int> empty;
+            for (int i = 40; i < chop::kNumPads && empty.size() < 2; ++i)
+                if (! proc.getPad (i).hasCue())
+                    empty.push_back (i);
+            check (empty.size() == 2, "assign: two empty pads to fill");
+            if (empty.size() == 2)
+            {
+                panel.assignToPads ({ first.getFullPathName(), third.getFullPathName() }, empty[0]);
+                pump (0.1);
+                auto assetOnPad = [&] (int pad) {
+                    const auto& model = proc.getMultisampler().getModel();
+                    const int note = proc.getPadNote (pad);
+                    for (const auto& z : model.zones)
+                        if (z.key.lo == note && z.key.hi == note)
+                            for (const auto& a : model.assets)
+                                if (a.id == z.asset)
+                                    return juce::File (juce::String (a.path)).getFileName();
+                    return juce::String();
+                };
+                check (assetOnPad (empty[0]) == "first.wav" && assetOnPad (empty[1]) == "third.wav",
+                       "assignToPads fills empty pads in order from the first");
+                panel.assignToPad ({ third.getFullPathName() }, empty[1]);
+                pump (0.1);
+                int thirdAssets = 0;
+                for (const auto& a : proc.getMultisampler().getModel().assets)
+                    if (juce::String (a.path) == third.getFullPathName())
+                        ++thirdAssets;
+                check (thirdAssets == 1, "assigning the same file again reuses its asset (" + std::to_string (thirdAssets) + " copies)");
+            }
         }
         ed.reset();
         pump (0.05);

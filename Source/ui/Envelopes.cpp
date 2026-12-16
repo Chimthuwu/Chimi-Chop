@@ -592,10 +592,82 @@ Modulators::Modulators (FlayrChopProcessor& p, Binding& b, bool instrumentWide) 
     }
     shown.fill (std::numeric_limits<float>::quiet_NaN());
     update();
-    startTimerHz (20);
+    startTimerHz (30);
 }
 
 Modulators::~Modulators() = default;
+
+void Modulators::timerCallback()
+{
+    update();
+    // The instrument's LFO runs on its own: its scope scrolls with it. A pad's starts again with
+    // every note, so its scope shows the shape only.
+    if (wide)
+        if (const float phase = proc.lfoPhaseUI.load (std::memory_order_relaxed); phase != shownPhase)
+        {
+            shownPhase = phase;
+            repaint (cards[0].scope);
+        }
+}
+
+void Modulators::paintScope (juce::Graphics& g, const Card& c)
+{
+    const auto r = c.scope.toFloat();
+    if (r.getWidth() < 40.0f || r.getHeight() < 10.0f)
+        return;
+    const auto& theme = proc.theme;
+    g.setColour (theme.panelSunken());
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (theme.borderSoft());
+    g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+
+    chop::ms::Osc osc;
+    osc.wave = juce::jlimit (0, chop::ms::numWaves - 1, (int) shown[(size_t) idOf (0, Wave)]);
+    const float phase = wide ? shownPhase : -1.0f;
+    const bool running = phase >= 0.0f;
+    const auto plot = r.reduced (5.0f, 4.0f);
+    const float mid = plot.getCentreY(), amp = plot.getHeight() * 0.5f;
+    g.setColour (theme.borderSoft());
+    g.drawHorizontalLine ((int) mid, plot.getX(), plot.getRight());
+
+    // Two cycles. Running, they scroll so that the right edge is now; stopped, they start at 0.
+    constexpr double cycles = 2.0;
+    chop::ms::ModRunner at;
+    auto valueAt = [&] (float x) {
+        const double t = (x - plot.getX()) / plot.getWidth();
+        const double p = running ? phase - cycles * (1.0 - t) : cycles * t;
+        at.phase = p - std::floor (p);
+        return at.value (osc, false);
+    };
+    juce::Path wave, fill;
+    const int steps = juce::jmax (2, (int) plot.getWidth());
+    for (int i = 0; i <= steps; ++i)
+    {
+        const float x = plot.getX() + plot.getWidth() * (float) i / (float) steps;
+        const float y = mid - amp * valueAt (x);
+        if (i == 0)
+        {
+            wave.startNewSubPath (x, y);
+            fill.startNewSubPath (x, mid);
+        }
+        wave.lineTo (x, y);
+        fill.lineTo (x, y);
+    }
+    fill.lineTo (plot.getRight(), mid);
+    fill.closeSubPath();
+    const auto colour = theme.accent().withAlpha (running ? 1.0f : 0.5f);
+    g.setColour (colour.withAlpha (running ? 0.14f : 0.07f));
+    g.fillPath (fill);
+    g.setColour (colour);
+    g.strokePath (wave, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    if (running)
+    {
+        const juce::Point<float> now (plot.getRight(), mid - amp * valueAt (plot.getRight()));
+        g.setColour (theme.lit (theme.accent()));
+        g.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre (now));
+        drawDot (g, now, 6.0f, theme.accent());
+    }
+}
 
 Modulators::Knob& Modulators::addKnob (Card& c, int id, const juce::String& name, juce::NormalisableRange<double> range, const juce::String& unit,
                                       const juce::String& tip)
@@ -663,6 +735,7 @@ void Modulators::paint (juce::Graphics& g)
 {
     for (const auto& c : cards)
         drawPanel (g, c.area, cardRadius, false, &proc.theme);
+    paintScope (g, cards[0]);
 }
 
 void Modulators::resized()
@@ -676,7 +749,10 @@ void Modulators::resized()
         if (o == 0)
             r.removeFromTop (spacing);
         auto inner = c.area.reduced (10, 6);
-        auto head = inner.removeFromTop (24);
+        // The LFO's header is taller where the card has room, for its scope; its buttons stay 24 high.
+        const int headH = o == 0 ? juce::jlimit (24, 52, inner.getHeight() - 4 - 76 - 2) : 24;
+        auto tall = inner.removeFromTop (headH);
+        auto head = tall.withSizeKeepingCentre (tall.getWidth(), 24);
         c.title.setBounds (head.removeFromLeft (80));
         c.sync.setBounds (head.removeFromRight (64).reduced (0, 1));
         head.removeFromRight (8);
@@ -686,10 +762,13 @@ void Modulators::resized()
             head.removeFromRight (8);
         }
         if (o == 0)
+        {
             for (int w = chop::ms::numWaves - 1; w >= 0; --w)
             {
                 c.waves[(size_t) w].setBounds (head.removeFromRight (w == 3 ? 64 : 48).reduced (1, 1));
             }
+            c.scope = head.withTrimmedRight (10).withSizeKeepingCentre (juce::jmin (300, head.getWidth() - 10), headH - 4);
+        }
         inner.removeFromTop (4);
         auto row = inner.withSizeKeepingCentre (inner.getWidth(), juce::jmin (76, inner.getHeight()));
         const int n = (int) c.knobs.size();

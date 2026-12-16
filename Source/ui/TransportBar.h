@@ -46,13 +46,13 @@ public:
     void resized() override;
 
     void refresh();
-    void setMulti (bool); // which engine's controls to show
+    void setKeymapView (bool); // which view's controls to show
     void updatePosition (double seconds, double length);
     void setYouTubeOpen (bool open);
     static constexpr int barHeight = 68; // shallow: the rows below it need the height on a 1080p screen
 
     std::function<void()> onLoad, onExport, onKit, onPlayToggle, onCancel, onAppearance, onUndo, onRedo, onYouTube, onInit;
-    std::function<void (bool)> onEngine; // true: the multisampler
+    std::function<void (bool)> onView; // true: the keymap view
     juce::Rectangle<int> gearBounds() const { return gear.getBounds(); }
 
 private:
@@ -66,8 +66,8 @@ private:
     juce::ImageComponent logo;
     juce::TextButton loadBtn { "LOAD" }, exportBtn { "EXPORT" }, kitBtn { "KIT" }, archiveBtn { "ARCHIVE" },
         playBtn { "PLAY" }, cancelBtn { "CANCEL" }, initBtn { "INIT" };
-    juce::TextButton chopBtn { "CHOPPER" }, multiBtn { "MULTI" };
-    bool multi = false;
+    juce::TextButton chopBtn { "PADS" }, multiBtn { "KEYMAP" };
+    bool keymapView = false;
     juce::Label fileLabel, metaLabel, statusLabel, timeLabel;
     double progressValue = -1.0;
     juce::ProgressBar progressBar { progressValue };

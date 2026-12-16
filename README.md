@@ -42,15 +42,18 @@ stems you want.
   Every pad's note can be remapped: click the note in the pad inspector, then play the note you
   want (**KIT ▸ Reset MIDI notes** puts the C1-upwards map back). Expression is not
   implemented yet, and the pitch wheel only in the multisampler.
-- **Multisampler** (in development, not in 1.3.0). Switch from **CHOPPER** to **MULTI**: your chops are
+- **Multisampler.** Press **KEYMAP** to see the same instrument as a key map: your chops are
   its first samples, on their pads' notes, still following the tempo, stems and pad effects. Drop more
   samples on a key or pad for round robin, layers, velocity splits or the **SELECT** knob. Map or list
-  view, **DISTRIBUTE** for even key, velocity or select ranges, start, end, play start, one-shot
-  and loop (with crossfade, or ping-pong) per sample, and envelopes, glide, pitch wheel and poly or
-  mono for the whole instrument. It sits above the chopper's pads: every sample goes through a pad's
+  view, **DISTRIBUTE** for even key, velocity or select ranges, **TUNE** (semitones) and **FINE**
+  (cents) per sample, start, end, play start, one-shot
+  and loop (with crossfade, or ping-pong) per sample, edit points that snap to zero crossings
+  (Ctrl/Cmd-drag for fine moves), double-click to hear one sample on its own, and envelopes, glide, pitch wheel and poly or
+  mono for the whole instrument. **PADS** and **KEYMAP** are two views of one instrument: your notes
+  reach both, a slice plays once, through its pad, and every sample goes through a pad's
   level, pan, filter, choke group, effects and output (the **PAD** knob picks which), and its
   envelopes are on the **GLOBAL** tab.
-- **Tracks** (in development). Load several samples and each gets a tab above the waveform: chop one,
+- **Tracks.** Load several samples and each gets a tab above the waveform: chop one,
   switch, chop the next. Every track's pads keep playing at the project's tempo and key; clicking a
   pad puts its track back on screen. **+** loads files or opens the multisampler's samples as tracks,
   and projects and kits keep them all.
@@ -92,8 +95,11 @@ instrument; the workspace below it changes with what you are doing.
 
 - **GLOBAL.** A sixteen-step row sits at the top: each step plays a pad (a slice is a pad) or, when
   it names none, a MIDI note for the multisampler. Push a step to add it or take it out, drag up
-  and down on it for its velocity, and set the selected step's pad, note, length and velocity in
-  the row below. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
+  and down on it for its velocity (or, with the mode above the row, its **PAD / KEY** or its **GATE**),
+  and set the selected step's pad, note, length, velocity and gate in the row below. Every step
+  shows all three at once: velocity as a cyan fill, its pad or key as a pink dash at its pitch, and
+  its gate as a purple bar along the bottom. **CHANCE** sets how likely a step is to play each time
+  the row comes round (100 % always, 50 % one time in two); a step below 100 % shows it in its corner. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
   Stutter) fill the row as presets, and editing a step makes it **CUSTOM** from there. **START**
   runs it in time with the host tempo and position (free-running at the track tempo when the host
   is stopped); it plays the selected pads (two or more), otherwise every chopped pad in the current
@@ -108,7 +114,7 @@ instrument; the workspace below it changes with what you are doing.
   multiband upward/downward compressor on the output (three bands, high downward thresholds so it
   mostly lifts what is quiet, with the mids lifted a little less for a smile shape); 0 % is off.
   The **ENVELOPES / LFO + RANDOM** switch shows the instrument's amp, filter and pitch envelopes,
-  or an LFO and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
+  or an LFO (with a scope of its wave, scrolling while it runs) and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
   and glide on the pads, and the PAD, NOTE and VELOCITY each step of the row plays. **PER NOTE** on
   the random and **+/- PER NOTE** on the envelopes make every hit vary at random on its own.
 
@@ -119,8 +125,9 @@ instrument; the workspace below it changes with what you are doing.
 
 ![STEMS workspace](docs/ui/after-stems-tab.png)
 
-- **Header.** Play, the position readout, load, kit, **undo / redo**, a **master volume** knob,
-  **EXPORT** and appearance. The waveform is a cyan-to-pink gradient by default; Appearance has a
+- **Header.** **PADS / KEYMAP**, play, **ARCHIVE** (browse and grab audio from the Internet Archive),
+  the position readout, load, kit, **undo / redo**, a **master volume** knob,
+  **EXPORT**, **INIT** (back to how the plug-in starts) and appearance. The waveform is a cyan-to-pink gradient by default; Appearance has a
   switch for a calmer cyan/teal, plus hue, colour, contrast and glow.
 
 More captures (every bank layout, a floating bank, the minimum and expanded window sizes) are in
@@ -172,8 +179,9 @@ project doesn't separate again.
    minimum size grows with the workspace so all controls fit. Use **A?D** to show or hide banks. Click a bank's header to set the computer-keyboard bank and **Float Bank**
    to open it separately. Use **Always on Top** to pin it and **Reattach** to put it back in the
    workspace. Shift-click pads to select across banks. Drag to move, Alt-drag to copy, or hold
-   Alt+Shift to move across windows. The bank menu selects or clears just that bank. With
-   **FOLLOW MIDI** enabled, the inspector follows MIDI hits. To remap a pad, click its note in
+   Alt+Shift to move across windows. The bank menu selects or clears just that bank. MIDI from
+   your controller or DAW plays pads without changing the one you're editing; switch on **FOLLOW**
+   (GLOBAL tab) to have the inspector follow MIDI hits instead. To remap a pad, click its note in
    the inspector and play the new note.
 5. Set the **KEY** and **TEMPO** you want. If a detection is off (marked **?** when unsure),
    click the BPM or key for alternatives, use **/2**, **x2** or **TAP**, or type the tempo in.

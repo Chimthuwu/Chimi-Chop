@@ -93,7 +93,7 @@ inline std::unique_ptr<Snapshot> buildSnapshot (const Model& model, const std::f
         p.select = z.select;
         p.root = z.root;
         p.tracking = z.tracking;
-        p.tune = z.cents / 100.0f;
+        p.tune = z.semis + z.cents / 100.0f;
         p.gain = std::pow (10.0f, z.gainDb / 20.0f);
         p.pan = z.pan;
         p.reverse = z.reverse;
@@ -168,7 +168,7 @@ inline int levelsNeeded (const Zone& z, double fileRate, double hostRate, double
 {
     if (! (fileRate > 0.0) || ! (hostRate > 0.0))
         return 0;
-    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.cents / 100.0 + pitch;
+    const double semis = std::max ((z.key.hi - z.root) * z.tracking, (z.key.lo - z.root) * z.tracking) + z.semis + z.cents / 100.0 + pitch;
     const double octaves = std::log2 (fileRate / hostRate) + semis / 12.0;
     return std::clamp ((int) std::ceil (octaves - 1.0 - 1.0e-6), 0, PreparedAsset::kMaxLevels);
 }

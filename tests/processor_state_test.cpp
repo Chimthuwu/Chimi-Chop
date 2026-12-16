@@ -537,6 +537,160 @@ static void testPadStrips (const juce::File& wav)
     }
 }
 
+// The persisted step row (including a pre-gate four-field project) loads back unchanged.
+static void testSequencePersistence (FlayrChopProcessor& proc)
+{
+    // Persisted choices survive a save and restore, including an edited step.
+    chop::Step custom;
+    custom.note = 72;
+    custom.velocity = 64;
+    custom.length = 2;
+    custom.gate = 25;
+    custom.chance = 40;
+    proc.setStep (7, custom);
+    proc.setSequenceRate (2);
+    proc.setSequenceGate (0.5f);
+    juce::MemoryBlock state;
+    proc.getStateInformation (state);
+    // On the heap: a processor is a large object, and two of them beside the caller's own
+    // would blow this test's stack frame past the main thread's guard page.
+    auto copy = std::make_unique<FlayrChopProcessor> ();
+    copy->prepareToPlay (48000.0, 512);
+    copy->setStateInformation (state.getData(), (int) state.getSize());
+    const auto restored = copy->getStep (7);
+    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2 && restored.gate == 25 && restored.chance == 40,
+           "sequence: the edited step is saved (chance %d)", (int) restored.chance);
+    CHECK (copy->getSequenceRate() == 2 && near (copy->getSequenceGate(), 0.5), "sequence: rate and gate are saved");
+    CHECK (! copy->isSequenceRunning(), "sequence: a restored project does not start playing by itself");
+
+    // A project saved before per-step gate (four fields a step) still loads: its steps follow the
+    // global gate, so it sounds as it did.
+    if (auto xml = FlayrChopProcessor::parseState (state.getData(), (int) state.getSize()))
+    {
+        auto tree = juce::ValueTree::fromXml (*xml);
+        auto ui = tree.getChildWithName ("UI");
+        juce::StringArray tokens;
+        tokens.addTokens (ui.getProperty ("sequence").toString(), " ", "");
+        juce::StringArray legacy;
+        for (auto& t : tokens)
+        {
+            juce::StringArray f;
+            f.addTokens (t, ",", "");
+            while (f.size() > 4)
+                f.remove (4);
+            legacy.add (f.joinIntoString (","));
+        }
+        ui.setProperty ("sequence", legacy.joinIntoString (" "), nullptr);
+        juce::MemoryBlock legacyState;
+        if (auto legacyXml = tree.createXml())
+            juce::AudioProcessor::copyXmlToBinary (*legacyXml, legacyState);
+        auto legacyProc = std::make_unique<FlayrChopProcessor> ();
+        legacyProc->prepareToPlay (48000.0, 512);
+        legacyProc->setStateInformation (legacyState.getData(), (int) legacyState.getSize());
+        const auto step = legacyProc->getStep (7);
+        CHECK (step.note == 72 && step.velocity == 64 && step.gate == -1 && step.chance == 100,
+               "sequence: a four-field step loads and follows the global gate (note %d vel %d gate %d len %d pad %d)",
+               (int) step.note, (int) step.velocity, (int) step.gate, (int) step.length, (int) step.pad);
+        CHECK (near (step.gateFraction (legacyProc->getSequenceGate()), legacyProc->getSequenceGate()),
+               "sequence: its effective gate is the restored global one");
+    }}
+
+
+// A project or kit from 1.3: every pad had its own attack/release plus GLOBAL's offsets, and GLOBAL
+// had velocity sensitivity. They open sounding as they did: the envelope most pads used becomes the
+// instrument's, a pad that differed gets its own, and the sensitivity moves to today's knob.
+static juce::MemoryBlock legacyEnvelopeState (const juce::File& path, const juce::Identifier& paramsType, bool asKit)
+{
+    juce::ValueTree root ("FlayrChop");
+    root.setProperty ("version", "1.3.0", nullptr);
+    if (! asKit)
+    {
+        juce::ValueTree params (paramsType);
+        auto param = [&] (const char* id, float v) {
+            juce::ValueTree p ("PARAM");
+            p.setProperty ("id", id, nullptr);
+            p.setProperty ("value", v, nullptr);
+            params.appendChild (p, nullptr);
+        };
+        param ("attack", 4.0f);
+        param ("release", 10.0f);
+        param ("velocity", 70.0f);
+        param ("volume", -2.0f);
+        root.appendChild (params, nullptr);
+    }
+    juce::ValueTree s ("Sample");
+    s.setProperty ("path", path.getFullPathName(), nullptr);
+    const struct { int index; double cue; float attack, release; } pads[] = {
+        { 0, 0.5, 1.0f, 40.0f }, { 1, 1.0, 1.0f, 40.0f }, { 2, 1.5, 1.0f, 40.0f }, { 3, 2.0, 25.0f, 600.0f } };
+    for (const auto& d : pads)
+    {
+        juce::ValueTree t ("Pad");
+        t.setProperty ("index", d.index, nullptr);
+        t.setProperty ("cue", d.cue, nullptr);
+        t.setProperty ("attack", d.attack, nullptr);
+        t.setProperty ("release", d.release, nullptr);
+        s.appendChild (t, nullptr);
+    }
+    root.appendChild (s, nullptr);
+    juce::MemoryBlock mb;
+    if (auto xml = root.createXml())
+        juce::AudioProcessor::copyXmlToBinary (*xml, mb);
+    return mb;
+}
+
+static void testLegacyEnvelopes (const juce::File& wav, const juce::File& dir)
+{
+    {
+        auto proc = std::make_unique<FlayrChopProcessor>();
+        proc->prepareToPlay (48000.0, 512);
+        const auto st = legacyEnvelopeState (wav, proc->apvts.state.getType(), false);
+        proc->setStateInformation (st.getData(), (int) st.getSize());
+        CHECK (waitLoaded (*proc), "legacy envelopes: the project's sample loads");
+        auto value = [&] (const char* id) { return (double) proc->apvts.getRawParameterValue (id)->load(); };
+        CHECK (std::abs (value ("msAttack") - 5.0) < 0.05 && std::abs (value ("msRelease") - 50.0) < 0.05,
+               "legacy envelopes: most pads' envelope plus the old offsets is the instrument's (%.2f / %.2f)",
+               value ("msAttack"), value ("msRelease"));
+        CHECK (std::abs (value ("msVelocity") - 70.0) < 0.05, "legacy envelopes: velocity sensitivity carries over (%.2f)", value ("msVelocity"));
+        CHECK (std::abs (value ("volume") + 2.0) < 0.05, "legacy envelopes: other parameters still load");
+        CHECK (! proc->getPad (0).ownEnv && ! proc->getPad (1).ownEnv && ! proc->getPad (2).ownEnv,
+               "legacy envelopes: pads like the instrument follow it");
+        const auto odd = proc->getPad (3);
+        CHECK (odd.ownEnv && std::abs (odd.env.amp.attackMs - 29.0f) < 0.05f && std::abs (odd.env.amp.releaseMs - 610.0f) < 0.05f,
+               "legacy envelopes: a pad that differed keeps its own (%d, %.2f / %.2f)", (int) odd.ownEnv,
+               odd.env.amp.attackMs, odd.env.amp.releaseMs);
+
+        // And it saves back in today's form, which reopens the same.
+        auto again = std::make_unique<FlayrChopProcessor>();
+        again->prepareToPlay (48000.0, 512);
+        juce::MemoryBlock saved;
+        proc->getStateInformation (saved);
+        again->setStateInformation (saved.getData(), (int) saved.getSize());
+        CHECK (waitLoaded (*again), "legacy envelopes: the saved project reopens");
+        CHECK (again->getPad (3).ownEnv && std::abs (again->getPad (3).env.amp.releaseMs - 610.0f) < 0.05f
+                   && ! again->getPad (0).ownEnv,
+               "legacy envelopes: survive a save and reopen");
+    }
+    {
+        // A 1.3 kit: pads unlike today's envelope keep theirs; the others follow it.
+        const auto kit = dir.getChildFile ("legacy.flayrkit");
+        const auto st = legacyEnvelopeState (wav, "Parameters", true);
+        kit.replaceWithData (st.getData(), st.getSize());
+        auto proc = std::make_unique<FlayrChopProcessor>();
+        proc->prepareToPlay (48000.0, 512);
+        CHECK (loadTrack (*proc, wav), "legacy kit: a track to load it onto");
+        juce::String error;
+        CHECK (proc->loadKit (kit, error), "legacy kit: loads (%s)", error.toRawUTF8());
+        CHECK (waitLoaded (*proc), "legacy kit: settles");
+        const float instAttack = proc->apvts.getRawParameterValue ("msAttack")->load();
+        const float instRelease = proc->apvts.getRawParameterValue ("msRelease")->load();
+        const auto plain = proc->getPad (0), odd = proc->getPad (3);
+        CHECK (odd.ownEnv && std::abs (odd.env.amp.attackMs - 25.0f) < 0.05f && std::abs (odd.env.amp.releaseMs - 600.0f) < 0.05f,
+               "legacy kit: a pad with its own envelope keeps it");
+        CHECK (plain.ownEnv == (std::abs (instAttack - 1.0f) > 0.05f || std::abs (instRelease - 40.0f) > 0.05f),
+               "legacy kit: a default pad has its own envelope only where today's differs");
+    }
+}
+
 static void testSequence (const juce::File& wav, const juce::File& dir)
 {
     const auto& patterns = chop::builtInPatterns();
@@ -576,6 +730,46 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
     st.length = 3;
     const auto back = chop::Sequence::unpack (chop::Sequence::pack (st));
     CHECK (back.pad == -1 && back.note == 67 && back.velocity == 96 && back.length == 3, "sequence: a step round trips");
+
+    // Per-step gate survives the packed form too; -1 means "follow the global gate".
+    st.gate = 35;
+    const auto gated = chop::Sequence::unpack (chop::Sequence::pack (st));
+    CHECK (gated.gate == 35 && gated.velocity == 96 && gated.note == 67, "sequence: a step's own gate round trips in the packed form");
+    CHECK (back.chance == 100, "sequence: a step plays every time unless told otherwise");
+    {
+        auto maybe = st;
+        maybe.chance = 37;
+        maybe.gate = 100;
+        maybe.note = 127;
+        maybe.length = chop::Step::maxLength;
+        const auto m = chop::Sequence::unpack (chop::Sequence::pack (maybe));
+        CHECK (m.chance == 37 && m.gate == 100 && m.note == 127 && m.length == chop::Step::maxLength && m.velocity == 96,
+               "sequence: chance round trips in the packed form beside full-width fields");
+        maybe.chance = 250;
+        CHECK (chop::Sequence::unpack (chop::Sequence::pack (maybe)).chance == 100, "sequence: chance is clamped to 100");
+        // The dice: 0 never, 100 always, 50 about half the time.
+        chop::StepDice dice;
+        int never = 0, always = 0, half = 0, quarter = 0;
+        for (int i = 0; i < 10000; ++i)
+        {
+            never += dice.plays (0) ? 1 : 0;
+            always += dice.plays (100) ? 1 : 0;
+            half += dice.plays (50) ? 1 : 0;
+            quarter += dice.plays (25) ? 1 : 0;
+        }
+        CHECK (never == 0 && always == 10000, "sequence: 0 %% never plays, 100 %% always (%d, %d)", never, always);
+        CHECK (half > 4700 && half < 5300 && quarter > 2200 && quarter < 2800,
+               "sequence: 50 %% and 25 %% play about that often (%d, %d of 10000)", half, quarter);
+    }
+    CHECK (near (gated.gateFraction (0.8f), 0.35), "sequence: an explicit gate overrides the global one");
+    CHECK (near (back.gateFraction (0.8f), 0.8) && back.gate == -1, "sequence: a step without its own gate follows the global one");
+    chop::Step wild;
+    wild.pad = 100;
+    wild.length = 9;
+    wild.gate = 120;
+    const auto tamed = chop::Sequence::unpack (chop::Sequence::pack (wild));
+    CHECK (tamed.gate == 100 && tamed.pad == 63 && tamed.length == chop::Step::maxLength,
+           "sequence: out-of-range fields are clamped in the packed form");
 
     // Motion order: up walks the pads, down walks them backwards, up-down bounces without repeating.
     CHECK (chop::motionSlot (chop::Motion::Up, 5, 4) == 1 && chop::motionSlot (chop::Motion::Down, 0, 4) == 3,
@@ -623,6 +817,34 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
         peak = juce::jmax (peak, audio.getMagnitude (0, 512));
     }
     CHECK (peak > 0.0f, "sequence: a running row plays the pads");
+
+    // A row whose every step has 0 % chance plays nothing.
+    {
+        proc.setSequenceRunning (false);
+        midi.clear();
+        proc.processBlock (audio, midi);
+        for (int i = 0; i < chop::Sequence::numSteps; ++i)
+        {
+            auto step = proc.getStep (i);
+            step.chance = 0;
+            proc.setStep (i, step);
+        }
+        for (int b = 0; b < 40; ++b) // let anything still ringing die away
+        {
+            midi.clear();
+            proc.processBlock (audio, midi);
+        }
+        proc.setSequenceRunning (true);
+        float silentPeak = 0.0f;
+        for (int b = 0; b < 80; ++b)
+        {
+            midi.clear();
+            proc.processBlock (audio, midi);
+            silentPeak = juce::jmax (silentPeak, audio.getMagnitude (0, 512));
+        }
+        CHECK (silentPeak == 0.0f, "sequence: steps at 0 %% chance never play (peak %f)", (double) silentPeak);
+        proc.applySequencePreset (0);
+    }
     CHECK (proc.getSequenceStep() >= 0 && proc.getSequenceStep() < 16, "sequence: the step indicator moves (%d)", proc.getSequenceStep());
 
     // Stopping silences the notes it started.
@@ -672,23 +894,41 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
         CHECK (parsed.getTimeFormat() == 960, "sequence: 960 ticks per quarter");
     }
 
-    // Persisted choices survive a save and restore, including an edited step.
-    chop::Step custom;
-    custom.note = 72;
-    custom.velocity = 64;
-    custom.length = 2;
-    proc.setStep (7, custom);
-    proc.setSequenceRate (2);
-    proc.setSequenceGate (0.5f);
-    juce::MemoryBlock state;
-    proc.getStateInformation (state);
-    FlayrChopProcessor copy;
-    copy.prepareToPlay (48000.0, 512);
-    copy.setStateInformation (state.getData(), (int) state.getSize());
-    const auto restored = copy.getStep (7);
-    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2, "sequence: the edited step is saved");
-    CHECK (copy.getSequenceRate() == 2 && near (copy.getSequenceGate(), 0.5), "sequence: rate and gate are saved");
-    CHECK (! copy.isSequenceRunning(), "sequence: a restored project does not start playing by itself");
+    // A step's own gate changes its exported duration, and nothing else.
+    {
+        chop::Sequence one;
+        chop::Step s0;
+        s0.pad = 2;
+        s0.velocity = 100;
+        s0.length = 4;
+        s0.gate = 25;
+        one.steps[0] = s0;
+        proc.setSequence (one);
+        const int spb = chop::patternRates()[(size_t) proc.getSequenceRate()].stepsPerBeat;
+        const int stepTicks = 960 / spb;
+        const auto gatedFile = proc.exportSequenceMidi (dir.getChildFile ("sequences-gated"));
+        juce::MidiFile gatedParsed;
+        juce::FileInputStream gatedIn (gatedFile);
+        CHECK (gatedIn.openedOk() && gatedParsed.readFrom (gatedIn), "sequence: the gated export parses");
+        if (gatedParsed.getNumTracks() > 0)
+        {
+            const auto* gatedSeq = gatedParsed.getTrack (0);
+            double onAt = -1.0, offAt = -1.0;
+            for (int i = 0; i < gatedSeq->getNumEvents(); ++i)
+            {
+                const auto& m = gatedSeq->getEventPointer (i)->message;
+                if (m.isNoteOn() && onAt < 0.0)
+                    onAt = m.getTimeStamp();
+                else if (m.isNoteOff() && onAt >= 0.0 && offAt < 0.0)
+                    offAt = m.getTimeStamp();
+            }
+            const double want = std::lround (4 * 0.25 * stepTicks);
+            CHECK (onAt == 0.0 && offAt == want, "sequence: a 25%% gate holds a 4-step note for %.0f ticks (at %.0f, off %.0f)", want, onAt, offAt);
+        }
+    }
+
+    testSequencePersistence (proc);
+
 }
 
 // INIT: back to how the plug-in starts, from a loaded and messed-up state.
@@ -729,6 +969,26 @@ static void testInitialise (const juce::File& wav)
     if (const auto* vol = proc.apvts.getRawParameterValue ("volume"))
         CHECK (near (vol->load(), 0.0), "init: volume is back at its default (%.2f)", (double) vol->load());
     CHECK (proc.initialise(), "init: a second INIT is harmless");
+
+    // A project whose sample has gone (the standalone reopens the last session at launch) waits to
+    // be relinked; INIT must still clear it rather than wait for a file that isn't coming.
+    {
+        auto missing = std::make_unique<FlayrChopProcessor>();
+        missing->prepareToPlay (48000.0, 256);
+        const auto st = projectState (wav.getSiblingFile ("not-here").getChildFile ("gone.wav"));
+        missing->setStateInformation (st.getData(), (int) st.getSize());
+        CHECK (waitIdle (*missing), "init: the missing project settles");
+        CHECK (missing->initialise(), "init: runs on a project whose sample is missing");
+        bool cue = false;
+        for (int i = 0; i < chop::kNumPads; ++i)
+            cue = cue || missing->getPad (i).hasCue();
+        juce::MemoryBlock after;
+        missing->getStateInformation (after);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary (after.getData(), (int) after.getSize());
+        const auto sample = xml != nullptr ? juce::ValueTree::fromXml (*xml).getChildWithName ("Sample") : juce::ValueTree();
+        CHECK (! cue && sample.getProperty ("path").toString().isEmpty(),
+               "init: the missing project's pads and path are gone (path '%s')", sample.getProperty ("path").toString().toRawUTF8());
+    }
 }
 
 // Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.
@@ -829,6 +1089,7 @@ int main()
     testPadStrips (wav);
     testClipboardAndEmptySettings (wav, writeWav (dir.getChildFile ("short.wav"), 2.0));
     testTracks (wav, writeWav (dir.getChildFile ("quiet.wav"), 3.0, 0.05f));
+    testLegacyEnvelopes (wav, dir);
     {
         // Missing sample: save, reopen that save, save again. Nothing may be lost.
         FlayrChopProcessor a;
@@ -898,7 +1159,8 @@ int main()
         // Follow MIDI: the pad the host's last note-on hits becomes the selected pad (issue #7).
         FlayrChopProcessor a;
         a.prepareToPlay (48000.0, 512);
-        CHECK (a.followMidiUI, "follow: should be on by default");
+        CHECK (! a.followMidiUI, "follow: should be off by default (a playing pattern must not move the selection)");
+        a.followMidiUI = true;
         juce::AudioBuffer<float> buf (2, 512);
         auto only = [&] (int pad) { return a.selectedPad == pad && a.getSelection() == std::vector<int> { pad }; };
         // The processor's 30 Hz timer applies a hit, and on a slow CI machine it does not always
@@ -950,17 +1212,22 @@ int main()
         CHECK (only (1), "follow: keys mode moved the selection to %d", a.selectedPad);
         a.apvts.getParameter ("keys")->setValueNotifyingHost (0.0f);
 
-        // Saved with the project; projects from before the option follow.
+        // Saved with the project; projects from before 1.4 (FOLLOW was on by default then) open with it off.
         a.followMidiUI = false;
         pump (0.2);
         FlayrChopProcessor b;
         reopen (a, b);
         CHECK (waitIdle (b) && ! b.followMidiUI, "follow: off was not restored");
+        a.followMidiUI = true;
+        pump (0.2);
+        auto on = std::make_unique<FlayrChopProcessor>(); // on the heap: a, b and c already fill this frame
+        reopen (a, *on);
+        CHECK (waitIdle (*on) && on->followMidiUI, "follow: on was not restored");
         FlayrChopProcessor c;
-        c.followMidiUI = false;
-        const auto st = projectState (missing);
+        c.followMidiUI = true;
+        const auto st = projectState (missing); // saved as 1.2.0
         c.setStateInformation (st.getData(), (int) st.getSize());
-        CHECK (waitIdle (c) && c.followMidiUI, "follow: an older project should restore it on");
+        CHECK (waitIdle (c) && ! c.followMidiUI, "follow: a project from before 1.4 should open with it off");
     }
 
     {

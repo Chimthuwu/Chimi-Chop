@@ -608,6 +608,9 @@ void pitch()
     z.root = 57;
     z.cents = 37.0f;
     CHECK (is (57, 0.37) && is (69, 12.37), "root and fine tune");
+    z.semis = -5.0f;
+    CHECK (is (57, -4.63) && is (69, 7.37), "coarse tune moves the pitch, not the keys");
+    z.semis = 0.0f;
     t.controls.pitch = -5.0f;
     CHECK (is (57, -4.63), "the instrument's pitch");
     t.controls.pitch = 7.0f;

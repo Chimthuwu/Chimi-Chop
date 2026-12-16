@@ -419,6 +419,21 @@ void parse (const juce::ValueTree& t, Model& m, Engine& engine, juce::StringArra
             }
         }
     }
+    if (t.hasProperty ("tunes"))
+    {
+        Reader r (t, "tunes", (size_t) kMaxZones, 2);
+        for (size_t i = 0; i < r.count; ++i)
+        {
+            const auto id = r.id();
+            const int semis = r.small();
+            r.record();
+            if (auto* z = find (m.zones, id))
+            {
+                z->semis = (float) semis;
+                sanitise (*z);
+            }
+        }
+    }
     if (t.hasProperty ("pads"))
     {
         Reader r (t, "pads", (size_t) kMaxZones, 2);
@@ -494,6 +509,20 @@ juce::ValueTree encodeState (const Model& m, Engine engine, int quota, int* path
                 plays.num (z.play);
             }
         t.setProperty ("plays", juce::String (plays.text), nullptr);
+    }
+    // Coarse tune is a table of its own, so states from before it (and without it) read the same.
+    const auto numTunes = std::count_if (m.zones.begin(), m.zones.end(), [] (const Zone& z) { return z.semis != 0.0f; });
+    if (numTunes > 0)
+    {
+        Writer tunes ((size_t) numTunes);
+        for (const auto& z : m.zones)
+            if (z.semis != 0.0f)
+            {
+                tunes.record();
+                tunes.num (z.id);
+                tunes.num ((int64_t) std::lround (z.semis));
+            }
+        t.setProperty ("tunes", juce::String (tunes.text), nullptr);
     }
     const auto numPads = std::count_if (m.zones.begin(), m.zones.end(), [] (const Zone& z) { return z.pad >= 0; });
     if (numPads > 0)

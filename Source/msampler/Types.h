@@ -47,7 +47,8 @@ struct Zone
     Range key, velocity { 1, 127, 0, 0 }; // velocity 0 is a note-off
     SelectRange select;
     int root = 60;
-    float cents = 0.0f;
+    float semis = 0.0f; // coarse tune, whole semitones (-24..24)
+    float cents = 0.0f; // fine tune
     float tracking = 1.0f; // 1 = one semitone per key
 
     float gainDb = 0.0f, pan = 0.0f;
@@ -71,7 +72,7 @@ struct Zone
     {
         return id == o.id && asset == o.asset && uiGroup == o.uiGroup && mappingGroup == o.mappingGroup && roundRobin == o.roundRobin
                && layer == o.layer && name == o.name && colour == o.colour && key == o.key && velocity == o.velocity && select == o.select
-               && root == o.root && cents == o.cents && tracking == o.tracking && gainDb == o.gainDb && pan == o.pan && start == o.start
+               && root == o.root && semis == o.semis && cents == o.cents && tracking == o.tracking && gainDb == o.gainDb && pan == o.pan && start == o.start
                && end == o.end && reverse == o.reverse && loop == o.loop && loopStart == o.loopStart && loopEnd == o.loopEnd
                && mute == o.mute && solo == o.solo && chop == o.chop && play == o.play
                && pingPong == o.pingPong && loopFade == o.loopFade && oneShot == o.oneShot && pad == o.pad;
@@ -220,6 +221,7 @@ inline void sanitise (Zone& z)
     z.root = std::clamp (z.root, 0, 127);
     z.chop = z.chop >= 0 && z.chop < 64 ? z.chop : -1;
     z.pad = z.pad >= 0 && z.pad < 64 ? z.pad : -1;
+    z.semis = onGrid (z.semis, -24.0f, 24.0f, 0.0f, 1.0);
     z.cents = onGrid (z.cents, -100.0f, 100.0f, 0.0f, kCentSteps);
     z.tracking = onGrid (z.tracking, 0.0f, 2.0f, 1.0f, kUnitSteps);
     z.gainDb = onGrid (z.gainDb, -60.0f, 24.0f, 0.0f, kGainSteps);

@@ -1240,6 +1240,12 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     addAndMakeVisible (replaceBtn);
     replaceBtn.setTooltip ("Use another file for this sample, or find a missing one");
     replaceBtn.onClick = [this] { replaceFile(); };
+    addAndMakeVisible (editSliceBtn);
+    editSliceBtn.setTooltip ("Edit this slice in the track waveform: its cue and boundaries live there with the other slices");
+    editSliceBtn.onClick = [this] {
+        if (const auto* z = primary(); z != nullptr && z->chop >= 0 && onEditSlice)
+            onEditSlice (z->chop);
+    };
 
     auto setUpToggle = [this] (juce::TextButton& b, bool Zone::* field, const juce::String& tip) {
         addAndMakeVisible (b);
@@ -1343,6 +1349,15 @@ MultiPanel::MultiPanel (FlayrChopProcessor& p)
     knobs.back()->slider.setSkewFactorFromMidPoint (-6.0);
     addKnob ("PAN", -100, 100, 1, 0, false, [] (const Zone& z) { return z.pan * 100.0; }, [] (Zone& z, double v) { z.pan = (float) (v / 100.0); }, "Left to right");
     knobs.back()->slider.getProperties().set ("bipolar", true);
+    addKnob ("TUNE", -24, 24, 1, 0, false, [] (const Zone& z) { return z.semis; }, [] (Zone& z, double v) { z.semis = (float) v; },
+             "This sample's pitch, in semitones, without moving its keys");
+    knobs.back()->slider.getProperties().set ("bipolar", true);
+    knobs.back()->slider.textFromValueFunction = [] (double v) {
+        const int st = (int) std::lround (v);
+        return (st > 0 ? "+" : "") + juce::String (st) + " st";
+    };
+    knobs.back()->slider.valueFromTextFunction = [] (const juce::String& s) { return (double) s.retainCharacters ("-0123456789").getIntValue(); };
+    knobs.back()->slider.updateText();
     addKnob ("FINE", -100, 100, 0.1, 0, false, [] (const Zone& z) { return z.cents; }, [] (Zone& z, double v) { z.cents = (float) v; }, "Fine tune, in cents");
     knobs.back()->slider.getProperties().set ("bipolar", true);
     addKnob ("TRACK", 0, 200, 1, 100, false, [] (const Zone& z) { return z.tracking * 100.0; }, [] (Zone& z, double v) { z.tracking = (float) (v / 100.0); },
@@ -2076,6 +2091,40 @@ void MultiPanel::startFromChops()
     refresh();
 }
 
+void MultiPanel::assignToPad (const juce::StringArray& paths, int pad)
+{
+    addToPad (paths, pad, false);
+}
+
+void MultiPanel::assignToPads (const juce::StringArray& paths, int firstPad)
+{
+    const auto files = audioFilesIn (paths); // natural order, like every other import route
+    if (files.isEmpty())
+    {
+        proc.setStatus ("No audio files there");
+        return;
+    }
+    checkpoint();
+    const juce::ScopedValueSetter<bool> oneStep (gestureOpen, true); // the batch is one undo
+    int pad = juce::jlimit (0, kNumPads - 1, firstPad);
+    int assigned = 0;
+    for (const auto& f : files)
+    {
+        while (pad < kNumPads && (proc.getPad (pad).hasCue() || proc.getPadNote (pad) < 0
+                                  || zoneOnKey (proc.getPadNote (pad), false) != 0))
+            ++pad;
+        if (pad >= kNumPads)
+            break;
+        addToPad ({ f.getFullPathName() }, pad, false);
+        ++assigned;
+        ++pad;
+    }
+    if (assigned < files.size())
+        proc.setStatus ("Assigned " + juce::String (assigned) + " of " + juce::String (files.size())
+                        + " samples (not enough empty pads)");
+    refresh();
+}
+
 void MultiPanel::addToPad (const juce::StringArray& paths, int pad, bool fromChopper)
 {
     const auto files = audioFilesIn (paths);
@@ -2633,7 +2682,11 @@ void MultiPanel::setActive (bool on)
         map->hover = { -1, -1 };
     }
     else
+    {
         followPads();
+        if (const Id zone = zoneOfPad (proc.selectedPad); zone != 0)
+            select (zone, false); // the selected pad's sample, whichever view it was picked in
+    }
     refresh();
 }
 
@@ -2774,6 +2827,7 @@ void MultiPanel::refresh()
     turnsBtn.setEnabled (z != nullptr && (z->roundRobin != 0 || selection.size() > 1));
     turnsBtn.setToggleState (z != nullptr && z->roundRobin != 0, juce::dontSendNotification);
     replaceBtn.setEnabled (z != nullptr && z->chop < 0); // a slice's file is the chopper's track
+    editSliceBtn.setEnabled (z != nullptr && z->chop >= 0);
     const bool stacked = z != nullptr && stackOf (*z).size() > 1;
     prevBtn.setEnabled (stacked);
     nextBtn.setEnabled (stacked);
@@ -2901,9 +2955,9 @@ void MultiPanel::resized()
 
     auto zone = zoneArea.reduced (12, 8);
     auto header = zone.removeFromTop (28);
-    for (auto* b : { &replaceBtn, &turnsBtn, &soloBtn, &muteBtn, &oneShotBtn, &loopBtn, &reverseBtn })
+    for (auto* b : { &replaceBtn, &turnsBtn, &soloBtn, &muteBtn, &oneShotBtn, &loopBtn, &reverseBtn, &editSliceBtn })
     {
-        b->setBounds (header.removeFromRight (b == &replaceBtn || b == &turnsBtn ? 108 : 74).reduced (0, 1));
+        b->setBounds (header.removeFromRight (b == &replaceBtn || b == &turnsBtn ? 108 : b == &editSliceBtn ? 92 : 74).reduced (0, 1));
         header.removeFromRight (6);
     }
     prevBtn.setBounds (header.removeFromLeft (26).reduced (0, 1));

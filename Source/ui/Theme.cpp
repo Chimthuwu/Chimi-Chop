@@ -62,6 +62,9 @@ void Theme::rebuild()
                     tone (stemBassBase, settings), tone (stemGuitarBase, settings),
                     tone (stemPianoBase, settings), tone (stemOtherBase, settings) };
 
+    stepGateColour = tone (juce::Colour (0xffb45cf0), settings); // between the gradient's violet and magenta
+    stepNoteColour = tone (juce::Colour (0xffff7ab8), settings); // the gradient's pink end
+
     // Electric cyan -> turquoise -> blue-violet -> magenta -> pink.
     if (settings.multicolour)
         waveColours = { tone (juce::Colour (0xff22dcff), settings), tone (juce::Colour (0xff2ff0c8), settings),

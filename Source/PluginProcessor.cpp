@@ -53,14 +53,93 @@ juce::String envToString (const chop::ms::Shape& e) { return numbersToString (e.
 chop::ms::Shape envFromString (const juce::String& text) { return chop::ms::Shape::fromValues (numbersFromString (text, chop::ms::Shape {}.values())); }
 chop::ms::Mods modsFromString (const juce::String& text) { return chop::ms::Mods::fromValues (numbersFromString (text, chop::ms::Mods {}.values())); }
 
-// The step row as text: a step is "pad,note,velocity,length", a space between steps. A whole step
-// goes in one property and stays one number, so damage is a step at a time.
+// 1.3 and earlier gave every pad its own attack and release, and GLOBAL added an offset to all of them.
+// Since then a pad follows the instrument's amp envelope unless it has an envelope of its own. A pad
+// from then keeps the sound it had: the envelope most pads used becomes the instrument's, and a pad
+// that differed gets its own.
+struct LegacyAmp { float attack = 1.0f, release = 40.0f; };
+
+bool hasLegacyEnvelope (const juce::ValueTree& pad)
+{
+    return pad.hasType ("Pad") && ! pad.hasProperty ("env") && (pad.hasProperty ("attack") || pad.hasProperty ("release"));
+}
+
+LegacyAmp legacyAmpOf (const juce::ValueTree& pad, float globalAttack, float globalRelease)
+{
+    auto number = [] (const juce::var& v, float fallback) {
+        const auto x = (float) (double) v;
+        return std::isfinite (x) ? x : fallback;
+    };
+    // The ranges of the instrument's amp envelope (msAttack, msRelease).
+    return { juce::jlimit (1.0f, 2000.0f, number (pad.getProperty ("attack", 1.0f), 1.0f) + globalAttack),
+             juce::jlimit (1.0f, 4000.0f, number (pad.getProperty ("release", 40.0f), 40.0f) + globalRelease) };
+}
+
+bool anyLegacyEnvelope (const juce::ValueTree& sample)
+{
+    for (const auto& pad : sample)
+        if (hasLegacyEnvelope (pad))
+            return true;
+    return false;
+}
+
+// The envelope most chopped pads used (any pad's when none is chopped), or the old default.
+LegacyAmp commonLegacyAmp (const juce::ValueTree& sample, float globalAttack, float globalRelease)
+{
+    std::vector<std::pair<LegacyAmp, int>> counts;
+    for (const bool chopped : { true, false })
+    {
+        for (const auto& pad : sample)
+        {
+            if (! hasLegacyEnvelope (pad) || (chopped && ! ((double) pad.getProperty ("cue", -1.0) >= 0.0)))
+                continue;
+            const auto a = legacyAmpOf (pad, globalAttack, globalRelease);
+            auto it = std::find_if (counts.begin(), counts.end(),
+                                    [&] (const auto& c) { return c.first.attack == a.attack && c.first.release == a.release; });
+            if (it == counts.end())
+                counts.push_back ({ a, 1 });
+            else
+                ++it->second;
+        }
+        if (! counts.empty())
+            break;
+    }
+    if (counts.empty())
+        return legacyAmpOf (juce::ValueTree ("Pad"), globalAttack, globalRelease);
+    return std::max_element (counts.begin(), counts.end(), [] (const auto& x, const auto& y) { return x.second < y.second; })->first;
+}
+
+// Rewrites the pads of a raw (not yet cleaned) Sample tree: an old attack/release that differs from
+// the instrument's becomes the pad's own envelope; the old properties go either way.
+void migrateLegacyEnvelopes (juce::ValueTree& sample, float globalAttack, float globalRelease, LegacyAmp instrument)
+{
+    for (auto pad : sample)
+    {
+        if (! hasLegacyEnvelope (pad))
+            continue;
+        const auto a = legacyAmpOf (pad, globalAttack, globalRelease);
+        if (std::abs (a.attack - instrument.attack) > 0.05f || std::abs (a.release - instrument.release) > 0.05f)
+        {
+            chop::ms::Shape env;
+            env.amp.attackMs = a.attack;
+            env.amp.releaseMs = a.release;
+            pad.setProperty ("env", envToString (env), nullptr);
+        }
+        pad.removeProperty ("attack", nullptr);
+        pad.removeProperty ("release", nullptr);
+    }
+}
+
+// The step row as text: a step is "pad,note,velocity,length,gate,chance", a space between steps. A
+// whole step goes in one property and stays one number, so damage is a step at a time. Projects
+// saved before per-step gate have four fields (they follow the global gate, gate -1), and before
+// per-step chance five (they always play).
 juce::String sequenceToString (const chop::Sequence& s)
 {
     juce::StringArray parts;
     for (const auto& st : s.steps)
         parts.add (juce::String ((int) st.pad) + "," + juce::String ((int) st.note) + "," + juce::String ((int) st.velocity)
-                   + "," + juce::String ((int) st.length));
+                   + "," + juce::String ((int) st.length) + "," + juce::String ((int) st.gate) + "," + juce::String ((int) st.chance));
     return parts.joinIntoString (" ");
 }
 chop::Sequence sequenceFromString (const juce::String& text)
@@ -72,13 +151,16 @@ chop::Sequence sequenceFromString (const juce::String& text)
     {
         juce::StringArray f;
         f.addTokens (parts[i], ",", "");
-        if (f.size() != 4)
+        if (f.size() < 4 || f.size() > 6)
             continue;
         chop::Step st;
         st.pad = (int8_t) juce::jlimit (-1, 127, f[0].getIntValue());
         st.note = (int8_t) juce::jlimit (-1, 127, f[1].getIntValue());
         st.velocity = (uint8_t) juce::jlimit (0, 127, f[2].getIntValue());
         st.length = (uint8_t) juce::jlimit (1, chop::Step::maxLength, f[3].getIntValue());
+        st.gate = f.size() >= 5 ? (int8_t) juce::jlimit (-1, 100, f[4].getIntValue()) : (int8_t) -1;
+        st.chance = f.size() >= 6 ? (uint8_t) juce::jlimit (0, 100, f[5].getIntValue()) : (uint8_t) 100;
+        st.sanitise();
         s.steps[(size_t) i] = st;
     }
     return s;
@@ -543,7 +625,6 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
                                            const Context& c, const chop::ms::Mods& mods)
 {
     constexpr int channel = 16; // its own channel: step notes never collide with played ones
-    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
     const bool run = sequenceRunning.load() && ! c.g.keysMode;
     if (! run)
     {
@@ -605,6 +686,8 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
         noteAmount = mods.lfoSteps[1] * vL + mods.randomSteps[1] * vR;
         velocityAmount = mods.lfoSteps[2] * vL + mods.randomSteps[2] * vR;
         stepLfo.advance (mods.lfo.cyclesPerSecond (bpmNow) * n / sr, mods.lfo, false);
+        if (! mods.lfo.used()) // the LFO moves only the row: its runner is the one to show
+            lfoPhaseUI.store ((float) stepLfo.phase, std::memory_order_relaxed);
         stepRandom.advance (mods.random.cyclesPerSecond (bpmNow) * n / sr, mods.random, true);
     }
 
@@ -620,7 +703,7 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
         const int stepInLoop = (int) (((s % chop::Sequence::numSteps) + chop::Sequence::numSteps) % chop::Sequence::numSteps);
         sequenceStep.store (stepInLoop);
         auto st = chop::Sequence::unpack (sequenceData[(size_t) stepInLoop].load (std::memory_order_relaxed));
-        if (! st.plays())
+        if (! st.plays() || ! stepDice.plays (st.chance))
             continue;
 
         int pad = st.pad, note = st.note;
@@ -646,7 +729,7 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
                     break;
                 }
         }
-        if (noteAmount != 0.0f && (pad < 0 || multi)) // a pad's note is its key: only a note is free
+        if (noteAmount != 0.0f && pad < 0) // a pad's note is its key: only a note is free to transpose
             note = juce::jlimit (0, 127, note + (int) std::lround ((double) noteAmount * 12.0));
         if (velocityAmount != 0.0f)
             velocity = juce::jlimit (1, 127, velocity + (int) std::lround ((double) velocityAmount * 64.0));
@@ -660,13 +743,14 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
         if (! juce::isPositiveAndBelow (note, 128))
             continue;
 
-        auto& buf = multi ? multiMidi : midi;
+        const bool toMulti = pad < 0; // pad steps play the pad path; note steps play the mappings
+        auto& buf = toMulti ? multiMidi : midi;
         for (auto& o : stepOffs)
-            if (o.note == note && o.multi == multi)
+            if (o.note == note && o.multi == toMulti)
                 o = StepOff {}; // a re-trigger replaces the old note's pending release
         buf.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) velocity), at);
 
-        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * gate / spb / beatsPerSample));
+        const int64_t len = juce::jmax<int64_t> (1, (int64_t) std::llround (st.length * st.gateFraction (gate) / spb / beatsPerSample));
         const int64_t off = (int64_t) at + len;
         if (off < n)
             buf.addEvent (juce::MidiMessage::noteOff (channel, note), (int) off);
@@ -674,7 +758,7 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
             for (auto& o : stepOffs)
                 if (o.note < 0)
                 {
-                    o = { note, off - n, multi };
+                    o = { note, off - n, toMulti };
                     break;
                 }
     }
@@ -710,7 +794,7 @@ juce::File FlayrChopProcessor::exportSequenceMidi (const juce::File& folder) con
         if (! juce::isPositiveAndBelow (note, 128))
             continue;
         const int on = s * stepTicks;
-        const int len = juce::jmax (1, (int) std::lround (st.length * gate * stepTicks));
+        const int len = juce::jmax (1, (int) std::lround (st.length * st.gateFraction (gate) * stepTicks));
         auto noteOn = juce::MidiMessage::noteOn (1, note, (juce::uint8) juce::jlimit (1, 127, (int) st.velocity));
         noteOn.setTimeStamp (on);
         auto noteOff = juce::MidiMessage::noteOff (1, note);
@@ -848,7 +932,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 if (numPendingAuditions < (int) pendingAuditions.size())
                     pendingAuditions[(size_t) numPendingAuditions++] = { zone, velocity };
             }
-            else if (playingEngine == chop::ms::Engine::Multisampler)
+            else
                 multiMidi.addEvent (velocity > 0 ? juce::MidiMessage::noteOn (16, note, (juce::uint8) velocity)
                                                  : juce::MidiMessage::noteOff (16, note), 0);
         };
@@ -877,8 +961,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     // Mono hosts: render the stereo pair into channel 0 and a scratch tail, then sum. Chunked so a
     // host block larger than the prepared size can never overrun the scratch buffer.
     // The multisampler goes first in each chunk: what it plays on pads goes through their effects.
-    const bool multi = playingEngine == chop::ms::Engine::Multisampler;
-    const auto multiControls = readMultiControls();
+    const auto multiControls = readMultiControls(); // the one instrument's master controls, for voices of both halves
     auto chopContext = c; // for the slices it plays: always as pads, whatever the chopper's KEYS says
     chopContext.g.keysMode = false;
     struct ChopLink final : chop::ms::Chops
@@ -914,19 +997,16 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         chop::Sampler& sampler;
         const Context& context;
     } chopLink (sampler, chopContext);
-    multiPlayer.begin (multisampler.snapshots(), multiControls, multi ? &chopLink : nullptr);
+    multiPlayer.begin (multisampler.snapshots(), multiControls, &chopLink);
     for (int i = 0; i < numPendingAuditions; ++i)
     {
         const auto [zone, velocity] = pendingAuditions[(size_t) i];
         if (velocity > 0)
-        {
-            if (multi)
-                multiPlayer.noteOnZone (zone, velocity);
-        }
+            multiPlayer.noteOnZone (zone, velocity);
         else
             multiPlayer.stopAudition(); // stops even with the chopper selected, so no preview can hang
     }
-    sampler.setVoiceControls (multi ? multiControls.gain : 1.0f, multi ? std::exp2 (multiControls.pitch / 12.0) : 1.0, multiControls.shape,
+    sampler.setVoiceControls (multiControls.gain, std::exp2 (multiControls.pitch / 12.0), multiControls.shape,
                               multiControls.select, multiControls.live, multiControls.bendRange);
 
     // The instrument's LFO and random move what it does every few dozen samples.
@@ -943,6 +1023,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     sampler.setSpread (spread);
     if (! modulating)
     {
+        lfoPhaseUI.store (-1.0f, std::memory_order_relaxed);
         auto ctl = multiControls;
         ctl.bpm = modBpm;
         ctl.pan = basePan;
@@ -957,13 +1038,20 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const auto& osc = o == 0 ? globalMods.lfo : globalMods.random;
             auto& runner = o == 0 ? globalLfo : globalRandom;
             if (! osc.used())
+            {
+                const auto& steps = globalMods.lfoSteps;
+                if (o == 0 && std::all_of (steps.begin(), steps.end(), [] (float a) { return a == 0.0f; }))
+                    lfoPhaseUI.store (-1.0f, std::memory_order_relaxed); // the row's runner shows it otherwise
                 continue;
+            }
             const bool random = o == 1;
             if (osc.sync && playing && hasPpq && bpm > 0.0) // on the host's beat
                 runner.setPhase ((ppq + at * bpm / 60.0 / rate) / chop::ms::kSyncBeats[(size_t) osc.division], osc, random);
             // Per note, each voice has its own value for what moves a voice; the rest moves here.
             out.add (osc, runner.value (osc, random), chop::ms::numModTargets, random && perNote ? chop::ms::numPadModTargets : 0);
             runner.advance (osc.cyclesPerSecond (modBpm) * len / rate, osc, random);
+            if (o == 0)
+                lfoPhaseUI.store ((float) runner.phase, std::memory_order_relaxed);
         }
         auto ctl = multiControls;
         ctl.gain *= out.gain;
@@ -978,7 +1066,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         ctl.noteRandom = globalMods.random;
         ctl.spread = spread;
         multiPlayer.setControls (ctl);
-        sampler.setVoiceControls ((multi ? multiControls.gain : 1.0f) * out.gain, std::exp2 (((multi ? multiControls.pitch : 0.0f) + out.pitchSemis) / 12.0),
+        sampler.setVoiceControls (multiControls.gain * out.gain, std::exp2 ((multiControls.pitch + out.pitchSemis) / 12.0),
                                   multiControls.shape, ctl.select, multiControls.live, multiControls.bendRange);
         sampler.setModulation (out.cutoffSemis, ctl.pan, modBpm, perNote ? &globalMods.random : nullptr);
     };
@@ -1115,8 +1203,8 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             auditionPad (scope.startIndex2 + i);
     }
 
-    // The multisampler's events, merged in by time. Without its engine selected only the pedal and the pitch wheel matter.
-    const auto& multiEvents = multi ? multiMidi : midi;
+    // The mappings' events, merged in by time with the pads'.
+    const auto& multiEvents = multiMidi;
     auto nextMulti = multiEvents.begin();
     auto playMultiUntil = [&] (int until) {
         for (; nextMulti != multiEvents.end(); ++nextMulti)
@@ -1125,8 +1213,6 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const int at = juce::jlimit (0, n, meta.samplePosition);
             if (at > until)
                 return;
-            if (! multi && ! (meta.numBytes == 3 && (((meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64) || (meta.data[0] & 0xf0) == 0xe0)))
-                continue;
             firePendingUntil (at);
             renderTo (cursor, at);
             cursor = at;
@@ -1239,45 +1325,72 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     padRendered.setOldestInUse (padsOldest == UINT64_MAX ? 0 : padsOldest);
 
     midi.clear();
-    if (multi)
-    {
-        multiMidi.clear();
-        multiMidi.swapWith (midi); // each gets its own memory back
-    }
+    multiMidi.clear();
+    multiMidi.swapWith (midi); // each gets its own memory back
 }
 
-// Sends the host's notes to the selected engine. The chopper then runs on a buffer without them, so
-// nothing a note can do there (cues, learn, Follow MIDI, quantize) happens for the multisampler's.
+// Sends the host's notes to both halves of the one instrument: the pads and the key mappings
+// alike, so a sample assigned either way is heard from the keyboard. The one case kept single
+// is a chop zone: it delegates to its pad (with the pad's own processing), so a note it covers
+// is taken out of the pads' copy instead of playing the slice twice. Both buffers are members
+// whose capacity is kept between blocks, so steady state allocates nothing here.
 void FlayrChopProcessor::routeMidi (juce::MidiBuffer& midi)
 {
-    using Engine = chop::ms::Engine;
-    const auto engine = multisampler.getEngine();
-    if (engine != playingEngine)
-    {
-        // Later note-offs go to the new engine, so the old one lets go of its notes now. Pads
-        // auditioned in the editor have channels past 16 and aren't the host's.
-        playingEngine = engine;
-        for (auto& key : multiKeysDown)
-            key.store (false, std::memory_order_relaxed);
-        if (engine == Engine::Chopper)
-            multiPlayer.allNotesOff();
-        else
-        {
-            for (int channel = 1; channel <= 16; ++channel)
-                sampler.allNotesOff (channel);
-            for (auto& p : pending)
-                if (p.note >= 0 && p.channel <= 16)
-                    p = Pending {};
-            held.fill (false);
-        }
-    }
-    if (engine != Engine::Multisampler)
-        return;
     multiMidi.clear();
-    multiMidi.swapWith (midi);
-    for (const auto meta : multiMidi) // both engines follow the pedal, whichever is selected
-        if (meta.numBytes == 3 && (meta.data[0] & 0xf0) == 0xb0 && meta.data[1] == 64)
-            midi.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+    const auto* snapshot = multisampler.snapshots().begin(); // pinned until end() below
+    if (snapshot == nullptr || snapshot->zones.empty())
+    {
+        multisampler.snapshots().end();
+        return; // no mappings: the host buffer stays the pads' alone
+    }
+
+    std::array<const chop::ms::PlayZone*, chop::ms::kMaxZones> chopZones {};
+    int numChopZones = 0;
+    for (const auto& z : snapshot->zones)
+        if (z.chop >= 0 && z.audible && numChopZones < (int) chopZones.size())
+            chopZones[(size_t) numChopZones++] = &z;
+
+    struct Suppressed { int note, channel; };
+    std::array<Suppressed, 128> suppressed {};
+    int numSuppressed = 0;
+
+    routeScratch.clear();
+    for (const auto meta : midi)
+    {
+        multiMidi.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+        bool suppress = false;
+        if (meta.numBytes >= 3 && (meta.data[0] & 0xf0) == 0x90 && meta.data[2] > 0 && meta.data[1] < 128)
+        {
+            const int note = meta.data[1], velocity = meta.data[2];
+            for (int i = 0; i < numChopZones; ++i)
+            {
+                const auto& z = *chopZones[(size_t) i];
+                if (note >= z.key.lo && note <= z.key.hi && velocity >= z.velocity.lo && velocity <= z.velocity.hi)
+                {
+                    suppress = true;
+                    break;
+                }
+            }
+            if (suppress && numSuppressed < (int) suppressed.size())
+                suppressed[(size_t) numSuppressed++] = { note, (meta.data[0] & 0x0f) + 1 };
+        }
+        else if (meta.numBytes >= 3 && ((meta.data[0] & 0xf0) == 0x80 || ((meta.data[0] & 0xf0) == 0x90 && meta.data[2] == 0)))
+        {
+            const int note = meta.data[1], channel = (meta.data[0] & 0x0f) + 1;
+            for (int i = 0; i < numSuppressed; ++i)
+                if (suppressed[(size_t) i].note == note && suppressed[(size_t) i].channel == channel)
+                {
+                    suppress = true;
+                    break;
+                }
+        }
+        if (! suppress)
+            routeScratch.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+    }
+    midi.clear();
+    midi.swapWith (routeScratch);
+    routeScratch.clear();
+    multisampler.snapshots().end();
 }
 
 chop::ms::Mods FlayrChopProcessor::readGlobalMods() const
@@ -1425,7 +1538,7 @@ void FlayrChopProcessor::triggerMultiAudition (chop::ms::Id zone, int velocity)
 
 bool FlayrChopProcessor::padPlaysMulti (int pad) const
 {
-    if (multisampler.getEngine() != chop::ms::Engine::Multisampler || ! juce::isPositiveAndBelow (pad, kNumPads))
+    if (! juce::isPositiveAndBelow (pad, kNumPads))
         return false;
     const int note = getPadNote (pad);
     for (const auto& z : multisampler.getModel().zones)
@@ -1438,8 +1551,6 @@ void FlayrChopProcessor::triggerPadFromUI (int pad, bool on)
 {
     if (! juce::isPositiveAndBelow (pad, kNumPads))
         return;
-    if (multisampler.getEngine() == chop::ms::Engine::Multisampler) // then a pad is its note
-        return triggerMultiFromUI (getPadNote (pad), on ? 100 : 0);
     const auto scope = uiPadFifo.write (1);
     if (scope.blockSize1 > 0)
         uiPadHits[(size_t) scope.startIndex1] = { pad, on };
@@ -1915,7 +2026,9 @@ void FlayrChopProcessor::clearHistory()
 
 bool FlayrChopProcessor::initialise()
 {
-    if (busy != Busy::None || pendingPadState != nullptr)
+    // Only a running job holds INIT up. A project waiting for a sample that has gone (the standalone
+    // reopens the last session at launch) waits for a relink that may never come: INIT clears it.
+    if (busy != Busy::None)
     {
         setStatus ("INIT waits for the current job to finish");
         return false;
@@ -3622,7 +3735,11 @@ bool FlayrChopProcessor::loadKit (const juce::File& file, juce::String& error)
         return false;
     }
     const auto root = juce::ValueTree::fromXml (*xml);
-    const auto s = cleanSampleState (root.getChildWithName ("Sample"));
+    auto rawSample = root.getChildWithName ("Sample").createCopy();
+    if (anyLegacyEnvelope (rawSample)) // a kit from 1.3 or earlier: pads unlike today's envelope keep theirs
+        migrateLegacyEnvelopes (rawSample, 0.0f, 0.0f,
+                                { apvts.getRawParameterValue ("msAttack")->load(), apvts.getRawParameterValue ("msRelease")->load() });
+    const auto s = cleanSampleState (rawSample);
     const auto path = s.getProperty ("path").toString();
     if (! s.isValid() || s.getNumChildren() == 0 || path.isEmpty())
     {
@@ -4044,7 +4161,8 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     // multisampler. That includes every project from before there was one.
     multisampler.restoreState ({});
 
-    const auto params = cleanParameterState (root.getChildWithName (apvts.state.getType()));
+    const auto rawParams = root.getChildWithName (apvts.state.getType());
+    const auto params = cleanParameterState (rawParams);
     if (params.isValid())
     {
         apvts.replaceState (params);
@@ -4062,7 +4180,15 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     chopModeUI = juce::jlimit (0, 7, (int) ui.getProperty ("chopMode", 0)); // the menu has 8 modes
     chopCountUI = juce::jlimit (4, 64, (int) ui.getProperty ("chopCount", 16));
     snapUI = ui.getProperty ("snap", true);
-    followMidiUI = ui.getProperty ("followMidi", true); // projects from before the option follow too
+    // FOLLOW is off by default since 1.4: a playing pattern kept moving the selection off the pad being
+    // edited. Before that it was on by default, so what older projects saved is that default, not a
+    // choice: they open with it off too.
+    {
+        juce::StringArray v;
+        v.addTokens (root.getProperty ("version").toString(), ".", "");
+        const bool fromBefore14 = v[0].getIntValue() < 1 || (v[0].getIntValue() == 1 && v[1].getIntValue() < 4);
+        followMidiUI = ! fromBefore14 && (bool) ui.getProperty ("followMidi", false);
+    }
     const auto stepsText = ui.getProperty ("sequence").toString();
     if (stepsText.isNotEmpty())
     {
@@ -4096,7 +4222,47 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     appearance.multicolour = (bool) ui.getProperty ("multicolour", true);
     theme.setSettings (appearance);
 
-    const auto s = cleanSampleState (root.getChildWithName ("Sample"));
+    // Projects from 1.3 and earlier: their envelopes and velocity sensitivity, in today's controls.
+    auto rawSample = root.getChildWithName ("Sample").createCopy();
+    {
+        auto oldParam = [&] (const char* id, float& out) {
+            const auto c = rawParams.getChildWithProperty ("id", id);
+            const auto v = (float) (double) c.getProperty ("value");
+            if (! c.hasType ("PARAM") || ! std::isfinite (v))
+                return false;
+            out = v;
+            return true;
+        };
+        auto setParam = [&] (const char* id, float value) {
+            if (auto* prm = apvts.getParameter (id))
+                prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+        };
+        const bool newer = rawParams.getChildWithProperty ("id", "msAttack").isValid();
+        float globalAttack = 0.0f, globalRelease = 0.0f, velocity = 0.0f;
+        const bool oldOffsets = oldParam ("attack", globalAttack) | oldParam ("release", globalRelease);
+        globalAttack = juce::jlimit (0.0f, 1000.0f, globalAttack);
+        globalRelease = juce::jlimit (0.0f, 2000.0f, globalRelease);
+        if (oldParam ("velocity", velocity) && ! rawParams.getChildWithProperty ("id", "msVelocity").isValid())
+            setParam ("msVelocity", juce::jlimit (0.0f, 100.0f, velocity));
+        if (oldOffsets || anyLegacyEnvelope (rawSample))
+        {
+            LegacyAmp instrument;
+            if (newer)
+            {
+                instrument.attack = apvts.getRawParameterValue ("msAttack")->load();
+                instrument.release = apvts.getRawParameterValue ("msRelease")->load();
+            }
+            else
+            {
+                instrument = commonLegacyAmp (rawSample, globalAttack, globalRelease);
+                setParam ("msAttack", instrument.attack);
+                setParam ("msRelease", instrument.release);
+            }
+            migrateLegacyEnvelopes (rawSample, globalAttack, globalRelease, instrument);
+        }
+    }
+
+    const auto s = cleanSampleState (rawSample);
     const auto path = s.getProperty ("path").toString();
     restoreTracks (s);
     if (s.isValid() && path.isNotEmpty())
