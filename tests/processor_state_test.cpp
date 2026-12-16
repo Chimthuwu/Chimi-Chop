@@ -913,6 +913,26 @@ static void testInitialise (const juce::File& wav)
     if (const auto* vol = proc.apvts.getRawParameterValue ("volume"))
         CHECK (near (vol->load(), 0.0), "init: volume is back at its default (%.2f)", (double) vol->load());
     CHECK (proc.initialise(), "init: a second INIT is harmless");
+
+    // A project whose sample has gone (the standalone reopens the last session at launch) waits to
+    // be relinked; INIT must still clear it rather than wait for a file that isn't coming.
+    {
+        auto missing = std::make_unique<FlayrChopProcessor>();
+        missing->prepareToPlay (48000.0, 256);
+        const auto st = projectState (wav.getSiblingFile ("not-here").getChildFile ("gone.wav"));
+        missing->setStateInformation (st.getData(), (int) st.getSize());
+        CHECK (waitIdle (*missing), "init: the missing project settles");
+        CHECK (missing->initialise(), "init: runs on a project whose sample is missing");
+        bool cue = false;
+        for (int i = 0; i < chop::kNumPads; ++i)
+            cue = cue || missing->getPad (i).hasCue();
+        juce::MemoryBlock after;
+        missing->getStateInformation (after);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary (after.getData(), (int) after.getSize());
+        const auto sample = xml != nullptr ? juce::ValueTree::fromXml (*xml).getChildWithName ("Sample") : juce::ValueTree();
+        CHECK (! cue && sample.getProperty ("path").toString().isEmpty(),
+               "init: the missing project's pads and path are gone (path '%s')", sample.getProperty ("path").toString().toRawUTF8());
+    }
 }
 
 // Tracks: a second sample comes in beside the first, whose pads keep playing their own audio, and a project brings both back.

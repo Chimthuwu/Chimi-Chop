@@ -2014,7 +2014,9 @@ void FlayrChopProcessor::clearHistory()
 
 bool FlayrChopProcessor::initialise()
 {
-    if (busy != Busy::None || pendingPadState != nullptr)
+    // Only a running job holds INIT up. A project waiting for a sample that has gone (the standalone
+    // reopens the last session at launch) waits for a relink that may never come: INIT clears it.
+    if (busy != Busy::None)
     {
         setStatus ("INIT waits for the current job to finish");
         return false;
