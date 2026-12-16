@@ -53,6 +53,83 @@ juce::String envToString (const chop::ms::Shape& e) { return numbersToString (e.
 chop::ms::Shape envFromString (const juce::String& text) { return chop::ms::Shape::fromValues (numbersFromString (text, chop::ms::Shape {}.values())); }
 chop::ms::Mods modsFromString (const juce::String& text) { return chop::ms::Mods::fromValues (numbersFromString (text, chop::ms::Mods {}.values())); }
 
+// 1.3 and earlier gave every pad its own attack and release, and GLOBAL added an offset to all of them.
+// Since then a pad follows the instrument's amp envelope unless it has an envelope of its own. A pad
+// from then keeps the sound it had: the envelope most pads used becomes the instrument's, and a pad
+// that differed gets its own.
+struct LegacyAmp { float attack = 1.0f, release = 40.0f; };
+
+bool hasLegacyEnvelope (const juce::ValueTree& pad)
+{
+    return pad.hasType ("Pad") && ! pad.hasProperty ("env") && (pad.hasProperty ("attack") || pad.hasProperty ("release"));
+}
+
+LegacyAmp legacyAmpOf (const juce::ValueTree& pad, float globalAttack, float globalRelease)
+{
+    auto number = [] (const juce::var& v, float fallback) {
+        const auto x = (float) (double) v;
+        return std::isfinite (x) ? x : fallback;
+    };
+    // The ranges of the instrument's amp envelope (msAttack, msRelease).
+    return { juce::jlimit (1.0f, 2000.0f, number (pad.getProperty ("attack", 1.0f), 1.0f) + globalAttack),
+             juce::jlimit (1.0f, 4000.0f, number (pad.getProperty ("release", 40.0f), 40.0f) + globalRelease) };
+}
+
+bool anyLegacyEnvelope (const juce::ValueTree& sample)
+{
+    for (const auto& pad : sample)
+        if (hasLegacyEnvelope (pad))
+            return true;
+    return false;
+}
+
+// The envelope most chopped pads used (any pad's when none is chopped), or the old default.
+LegacyAmp commonLegacyAmp (const juce::ValueTree& sample, float globalAttack, float globalRelease)
+{
+    std::vector<std::pair<LegacyAmp, int>> counts;
+    for (const bool chopped : { true, false })
+    {
+        for (const auto& pad : sample)
+        {
+            if (! hasLegacyEnvelope (pad) || (chopped && ! ((double) pad.getProperty ("cue", -1.0) >= 0.0)))
+                continue;
+            const auto a = legacyAmpOf (pad, globalAttack, globalRelease);
+            auto it = std::find_if (counts.begin(), counts.end(),
+                                    [&] (const auto& c) { return c.first.attack == a.attack && c.first.release == a.release; });
+            if (it == counts.end())
+                counts.push_back ({ a, 1 });
+            else
+                ++it->second;
+        }
+        if (! counts.empty())
+            break;
+    }
+    if (counts.empty())
+        return legacyAmpOf (juce::ValueTree ("Pad"), globalAttack, globalRelease);
+    return std::max_element (counts.begin(), counts.end(), [] (const auto& x, const auto& y) { return x.second < y.second; })->first;
+}
+
+// Rewrites the pads of a raw (not yet cleaned) Sample tree: an old attack/release that differs from
+// the instrument's becomes the pad's own envelope; the old properties go either way.
+void migrateLegacyEnvelopes (juce::ValueTree& sample, float globalAttack, float globalRelease, LegacyAmp instrument)
+{
+    for (auto pad : sample)
+    {
+        if (! hasLegacyEnvelope (pad))
+            continue;
+        const auto a = legacyAmpOf (pad, globalAttack, globalRelease);
+        if (std::abs (a.attack - instrument.attack) > 0.05f || std::abs (a.release - instrument.release) > 0.05f)
+        {
+            chop::ms::Shape env;
+            env.amp.attackMs = a.attack;
+            env.amp.releaseMs = a.release;
+            pad.setProperty ("env", envToString (env), nullptr);
+        }
+        pad.removeProperty ("attack", nullptr);
+        pad.removeProperty ("release", nullptr);
+    }
+}
+
 // The step row as text: a step is "pad,note,velocity,length,gate", a space between steps. A whole
 // step goes in one property and stays one number, so damage is a step at a time. Projects saved
 // before per-step gate have four fields: those steps follow the global gate (gate -1).
@@ -3644,7 +3721,11 @@ bool FlayrChopProcessor::loadKit (const juce::File& file, juce::String& error)
         return false;
     }
     const auto root = juce::ValueTree::fromXml (*xml);
-    const auto s = cleanSampleState (root.getChildWithName ("Sample"));
+    auto rawSample = root.getChildWithName ("Sample").createCopy();
+    if (anyLegacyEnvelope (rawSample)) // a kit from 1.3 or earlier: pads unlike today's envelope keep theirs
+        migrateLegacyEnvelopes (rawSample, 0.0f, 0.0f,
+                                { apvts.getRawParameterValue ("msAttack")->load(), apvts.getRawParameterValue ("msRelease")->load() });
+    const auto s = cleanSampleState (rawSample);
     const auto path = s.getProperty ("path").toString();
     if (! s.isValid() || s.getNumChildren() == 0 || path.isEmpty())
     {
@@ -4066,7 +4147,8 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     // multisampler. That includes every project from before there was one.
     multisampler.restoreState ({});
 
-    const auto params = cleanParameterState (root.getChildWithName (apvts.state.getType()));
+    const auto rawParams = root.getChildWithName (apvts.state.getType());
+    const auto params = cleanParameterState (rawParams);
     if (params.isValid())
     {
         apvts.replaceState (params);
@@ -4118,7 +4200,47 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     appearance.multicolour = (bool) ui.getProperty ("multicolour", true);
     theme.setSettings (appearance);
 
-    const auto s = cleanSampleState (root.getChildWithName ("Sample"));
+    // Projects from 1.3 and earlier: their envelopes and velocity sensitivity, in today's controls.
+    auto rawSample = root.getChildWithName ("Sample").createCopy();
+    {
+        auto oldParam = [&] (const char* id, float& out) {
+            const auto c = rawParams.getChildWithProperty ("id", id);
+            const auto v = (float) (double) c.getProperty ("value");
+            if (! c.hasType ("PARAM") || ! std::isfinite (v))
+                return false;
+            out = v;
+            return true;
+        };
+        auto setParam = [&] (const char* id, float value) {
+            if (auto* prm = apvts.getParameter (id))
+                prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+        };
+        const bool newer = rawParams.getChildWithProperty ("id", "msAttack").isValid();
+        float globalAttack = 0.0f, globalRelease = 0.0f, velocity = 0.0f;
+        const bool oldOffsets = oldParam ("attack", globalAttack) | oldParam ("release", globalRelease);
+        globalAttack = juce::jlimit (0.0f, 1000.0f, globalAttack);
+        globalRelease = juce::jlimit (0.0f, 2000.0f, globalRelease);
+        if (oldParam ("velocity", velocity) && ! rawParams.getChildWithProperty ("id", "msVelocity").isValid())
+            setParam ("msVelocity", juce::jlimit (0.0f, 100.0f, velocity));
+        if (oldOffsets || anyLegacyEnvelope (rawSample))
+        {
+            LegacyAmp instrument;
+            if (newer)
+            {
+                instrument.attack = apvts.getRawParameterValue ("msAttack")->load();
+                instrument.release = apvts.getRawParameterValue ("msRelease")->load();
+            }
+            else
+            {
+                instrument = commonLegacyAmp (rawSample, globalAttack, globalRelease);
+                setParam ("msAttack", instrument.attack);
+                setParam ("msRelease", instrument.release);
+            }
+            migrateLegacyEnvelopes (rawSample, globalAttack, globalRelease, instrument);
+        }
+    }
+
+    const auto s = cleanSampleState (rawSample);
     const auto path = s.getProperty ("path").toString();
     restoreTracks (s);
     if (s.isValid() && path.isNotEmpty())

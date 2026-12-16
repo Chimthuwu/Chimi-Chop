@@ -593,6 +593,102 @@ static void testSequencePersistence (FlayrChopProcessor& proc)
                "sequence: its effective gate is the restored global one");
     }}
 
+
+// A project or kit from 1.3: every pad had its own attack/release plus GLOBAL's offsets, and GLOBAL
+// had velocity sensitivity. They open sounding as they did: the envelope most pads used becomes the
+// instrument's, a pad that differed gets its own, and the sensitivity moves to today's knob.
+static juce::MemoryBlock legacyEnvelopeState (const juce::File& path, const juce::Identifier& paramsType, bool asKit)
+{
+    juce::ValueTree root ("FlayrChop");
+    root.setProperty ("version", "1.3.0", nullptr);
+    if (! asKit)
+    {
+        juce::ValueTree params (paramsType);
+        auto param = [&] (const char* id, float v) {
+            juce::ValueTree p ("PARAM");
+            p.setProperty ("id", id, nullptr);
+            p.setProperty ("value", v, nullptr);
+            params.appendChild (p, nullptr);
+        };
+        param ("attack", 4.0f);
+        param ("release", 10.0f);
+        param ("velocity", 70.0f);
+        param ("volume", -2.0f);
+        root.appendChild (params, nullptr);
+    }
+    juce::ValueTree s ("Sample");
+    s.setProperty ("path", path.getFullPathName(), nullptr);
+    const struct { int index; double cue; float attack, release; } pads[] = {
+        { 0, 0.5, 1.0f, 40.0f }, { 1, 1.0, 1.0f, 40.0f }, { 2, 1.5, 1.0f, 40.0f }, { 3, 2.0, 25.0f, 600.0f } };
+    for (const auto& d : pads)
+    {
+        juce::ValueTree t ("Pad");
+        t.setProperty ("index", d.index, nullptr);
+        t.setProperty ("cue", d.cue, nullptr);
+        t.setProperty ("attack", d.attack, nullptr);
+        t.setProperty ("release", d.release, nullptr);
+        s.appendChild (t, nullptr);
+    }
+    root.appendChild (s, nullptr);
+    juce::MemoryBlock mb;
+    if (auto xml = root.createXml())
+        juce::AudioProcessor::copyXmlToBinary (*xml, mb);
+    return mb;
+}
+
+static void testLegacyEnvelopes (const juce::File& wav, const juce::File& dir)
+{
+    {
+        auto proc = std::make_unique<FlayrChopProcessor>();
+        proc->prepareToPlay (48000.0, 512);
+        const auto st = legacyEnvelopeState (wav, proc->apvts.state.getType(), false);
+        proc->setStateInformation (st.getData(), (int) st.getSize());
+        CHECK (waitLoaded (*proc), "legacy envelopes: the project's sample loads");
+        auto value = [&] (const char* id) { return (double) proc->apvts.getRawParameterValue (id)->load(); };
+        CHECK (std::abs (value ("msAttack") - 5.0) < 0.05 && std::abs (value ("msRelease") - 50.0) < 0.05,
+               "legacy envelopes: most pads' envelope plus the old offsets is the instrument's (%.2f / %.2f)",
+               value ("msAttack"), value ("msRelease"));
+        CHECK (std::abs (value ("msVelocity") - 70.0) < 0.05, "legacy envelopes: velocity sensitivity carries over (%.2f)", value ("msVelocity"));
+        CHECK (std::abs (value ("volume") + 2.0) < 0.05, "legacy envelopes: other parameters still load");
+        CHECK (! proc->getPad (0).ownEnv && ! proc->getPad (1).ownEnv && ! proc->getPad (2).ownEnv,
+               "legacy envelopes: pads like the instrument follow it");
+        const auto odd = proc->getPad (3);
+        CHECK (odd.ownEnv && std::abs (odd.env.amp.attackMs - 29.0f) < 0.05f && std::abs (odd.env.amp.releaseMs - 610.0f) < 0.05f,
+               "legacy envelopes: a pad that differed keeps its own (%d, %.2f / %.2f)", (int) odd.ownEnv,
+               odd.env.amp.attackMs, odd.env.amp.releaseMs);
+
+        // And it saves back in today's form, which reopens the same.
+        auto again = std::make_unique<FlayrChopProcessor>();
+        again->prepareToPlay (48000.0, 512);
+        juce::MemoryBlock saved;
+        proc->getStateInformation (saved);
+        again->setStateInformation (saved.getData(), (int) saved.getSize());
+        CHECK (waitLoaded (*again), "legacy envelopes: the saved project reopens");
+        CHECK (again->getPad (3).ownEnv && std::abs (again->getPad (3).env.amp.releaseMs - 610.0f) < 0.05f
+                   && ! again->getPad (0).ownEnv,
+               "legacy envelopes: survive a save and reopen");
+    }
+    {
+        // A 1.3 kit: pads unlike today's envelope keep theirs; the others follow it.
+        const auto kit = dir.getChildFile ("legacy.flayrkit");
+        const auto st = legacyEnvelopeState (wav, "Parameters", true);
+        kit.replaceWithData (st.getData(), st.getSize());
+        auto proc = std::make_unique<FlayrChopProcessor>();
+        proc->prepareToPlay (48000.0, 512);
+        CHECK (loadTrack (*proc, wav), "legacy kit: a track to load it onto");
+        juce::String error;
+        CHECK (proc->loadKit (kit, error), "legacy kit: loads (%s)", error.toRawUTF8());
+        CHECK (waitLoaded (*proc), "legacy kit: settles");
+        const float instAttack = proc->apvts.getRawParameterValue ("msAttack")->load();
+        const float instRelease = proc->apvts.getRawParameterValue ("msRelease")->load();
+        const auto plain = proc->getPad (0), odd = proc->getPad (3);
+        CHECK (odd.ownEnv && std::abs (odd.env.amp.attackMs - 25.0f) < 0.05f && std::abs (odd.env.amp.releaseMs - 600.0f) < 0.05f,
+               "legacy kit: a pad with its own envelope keeps it");
+        CHECK (plain.ownEnv == (std::abs (instAttack - 1.0f) > 0.05f || std::abs (instRelease - 40.0f) > 0.05f),
+               "legacy kit: a default pad has its own envelope only where today's differs");
+    }
+}
+
 static void testSequence (const juce::File& wav, const juce::File& dir)
 {
     const auto& patterns = chop::builtInPatterns();
@@ -917,6 +1013,7 @@ int main()
     testPadStrips (wav);
     testClipboardAndEmptySettings (wav, writeWav (dir.getChildFile ("short.wav"), 2.0));
     testTracks (wav, writeWav (dir.getChildFile ("quiet.wav"), 3.0, 0.05f));
+    testLegacyEnvelopes (wav, dir);
     {
         // Missing sample: save, reopen that save, save again. Nothing may be lost.
         FlayrChopProcessor a;
