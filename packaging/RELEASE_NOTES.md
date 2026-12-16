@@ -1,6 +1,12 @@
-Chimi Chop 1.4.1
+Chimi Chop 1.4.2
 
-Fixes for 1.4.0, and a shortcut in the keymap. Download the Windows installer or the portable zip below; the Linux package is attached too. Installing over 1.4.0 keeps your projects and settings.
+Closing a track no longer asks first, and Undo brings it back. Download the Windows installer or the portable zip below; the Linux package is attached too. Installing over any 1.4 keeps your projects and settings.
+
+- **Close a track with one click.** A track tab's X closes it straight away, with no pop-up. Closing is now one undo step: the track, its audio and its pads come back together, on screen if it was (before, closing a track wiped the undo history). Right-click a tab for the menu.
+- **Menus open where you click.** The INIT, KIT and EXPORT menus opened at the far left of the top bar, away from the button, so INIT's confirmation was easy to miss and INIT seemed to do nothing. They now open under their buttons.
+- The status after INIT no longer shows garbled characters.
+
+## Fixed in 1.4.1
 
 - **INIT works straight away.** In 1.4.0 it did nothing while a job was running: the standalone reopens your last session at launch and loads its tracks one by one, and INIT waited for all of them. It now cancels whatever is running (loading, stems or an export) and resets.
 - **The LFO graph follows the wave and rate.** It changes as soon as you pick another wave or turn RATE, even before the LFO moves anything, and shows one second of it: 2 Hz is two cycles, 8 Hz is eight.

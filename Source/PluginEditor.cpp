@@ -319,24 +319,10 @@ FlayrChopEditor::FlayrChopEditor (FlayrChopProcessor& owner) : AudioProcessorEdi
         juce::PopupMenu m;
         m.addItem (1, "Init the plug-in (clear tracks, pads, the step row and the multisampler)");
         const auto safe = juce::Component::SafePointer<FlayrChopEditor> (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport),
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport.initButton()),
                          [safe] (int r) {
-                             if (r != 1 || safe == nullptr)
-                                 return;
-                             for (int& note : safe->heldNotes)
-                                 if (const int n = std::exchange (note, -1); n >= 0)
-                                     safe->proc.triggerFromUI (n, false);
-                             safe->heldKeys.reset();
-                             if (! safe->proc.initialise())
-                                 return;
-                             safe->setYouTubeOpen (false);
-                             safe->setPadFxOpen (false);
-                             safe->openPadEnvelopes (false);
-                             safe->setAppearanceOpen (false);
-                             safe->setWorkspaceTab (0);
-                             safe->wave.resetView();
-                             safe->refreshAll();
-                             safe->syncView();
+                             if (r == 1 && safe != nullptr)
+                                 safe->initialiseNow();
                          });
     };
 
@@ -438,6 +424,24 @@ void FlayrChopEditor::highlightDropTarget (int pad)
     for (const auto& bank : floatingBanks)
         if (bank != nullptr)
             bank->grid.setDropTarget (pad);
+}
+
+void FlayrChopEditor::initialiseNow()
+{
+    for (int& note : heldNotes)
+        if (const int n = std::exchange (note, -1); n >= 0)
+            proc.triggerFromUI (n, false);
+    heldKeys.reset();
+    if (! proc.initialise())
+        return;
+    setYouTubeOpen (false);
+    setPadFxOpen (false);
+    openPadEnvelopes (false);
+    setAppearanceOpen (false);
+    setWorkspaceTab (0);
+    wave.resetView();
+    refreshAll();
+    syncView();
 }
 
 void FlayrChopEditor::refreshAll()
@@ -1129,7 +1133,7 @@ void FlayrChopEditor::showKitMenu()
     m.addItem (2, "Load kit...");
     m.addSeparator();
     m.addItem (3, "Reset MIDI notes to C1 upwards");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport), [this] (int r) {
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport.kitButton()), [this] (int r) {
         if (r == 0)
             return;
         if (r == 3)
@@ -1180,7 +1184,7 @@ void FlayrChopEditor::showExportMenu()
     m.addItem (1, "Export track at current key and tempo...", ready);
     m.addItem (2, "Export track + stems...", ready && proc.numStems() > 0);
     m.addItem (3, "Export this bank's slices...", ready);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport), [this] (int r) {
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&transport.exportButton()), [this] (int r) {
         if (r == 0)
             return;
         chooser = std::make_unique<juce::FileChooser> ("Choose a folder", juce::File::getSpecialLocation (juce::File::userMusicDirectory));

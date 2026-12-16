@@ -177,8 +177,19 @@ void TrackTabs::mouseDown (const juce::MouseEvent& e)
     for (const auto& t : tabs)
         if (t.area.contains (e.getPosition()))
         {
-            if (t.close.contains (e.getPosition()) || e.mods.isPopupMenu())
+            if (e.mods.isPopupMenu())
                 return askClose (t.info);
+            if (t.close.contains (e.getPosition()))
+            {
+                // No confirmation: closing is one undo step, track and pads together.
+                if (! t.info.loading)
+                {
+                    proc.removeTrack (t.info.id);
+                    if (onChanged)
+                        onChanged();
+                }
+                return;
+            }
             if (t.info.loading)
                 return;
             if (! proc.showTrack (t.info.id))

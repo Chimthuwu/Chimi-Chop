@@ -1,5 +1,5 @@
 ; Inno Setup script for the Windows VST3 installer.
-; iscc /DAppVersion=1.4.1 /DSourceDir=<folder containing "ChimiChop.vst3"> FlayrChop.iss
+; iscc /DAppVersion=1.4.2 /DSourceDir=<folder containing "ChimiChop.vst3"> FlayrChop.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"

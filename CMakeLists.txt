@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(FlayrChop VERSION 1.4.1)
+project(FlayrChop VERSION 1.4.2)
 
 # Supported platforms: Windows (VST3, Standalone) and Linux (VST3, LV2, Standalone) only.
 if(NOT WIN32 AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux"))
