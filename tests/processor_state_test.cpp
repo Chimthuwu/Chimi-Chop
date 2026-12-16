@@ -1090,6 +1090,38 @@ static void testTracks (const juce::File& loud, const juce::File& quiet)
     const float l3 = hit (b, loudPad), q3 = hit (b, quietPad);
     std::printf ("tracks: reopened, loud pad %.3f, quiet pad %.3f\n", l3, q3);
     CHECK (l3 > 0.3f && q3 > 0.02f && q3 < 0.1f, "tracks: and both play");
+
+    // Closing a track is one undo step: the track, its audio and its pads come back together.
+    const int loudId = tracks[0].id, quietId = tracks[1].id;
+    const auto quietSlice = a.getPad (quietPad);
+    a.removeTrack (quietId); // off screen
+    CHECK (a.getTracks().size() == 1 && ! a.getPad (quietPad).hasCue() && a.getActiveTrack() == loudId,
+           "tracks: closing one off screen clears its pads");
+    CHECK (a.canUndo() && a.undoName().startsWith ("Close"), "tracks: the close is an undo step ('%s')", a.undoName().toRawUTF8());
+    CHECK (a.undo(), "tracks: undo the close");
+    CHECK (a.getTracks().size() == 2 && a.getActiveTrack() == loudId, "tracks: undo brings it back, the same one on screen");
+    CHECK (a.getPad (quietPad).hasCue() && a.getPad (quietPad).track == quietId && near (a.getPad (quietPad).cue, quietSlice.cue),
+           "tracks: and its pad, on it");
+    settle (a);
+    const float q4 = hit (a, quietPad);
+    CHECK (q4 > 0.02f && q4 < 0.1f, "tracks: the pad plays its audio again (%.3f)", (double) q4);
+    CHECK (a.canRedo() && a.redo(), "tracks: redo the close");
+    CHECK (a.getTracks().size() == 1 && ! a.getPad (quietPad).hasCue(), "tracks: redo closes it again");
+    CHECK (a.undo() && a.getTracks().size() == 2 && a.getPad (quietPad).hasCue(), "tracks: and undo once more brings it back");
+
+    a.removeTrack (loudId); // the one on screen
+    CHECK (a.getTracks().size() == 1 && a.getActiveTrack() == quietId && ! a.getPad (loudPad).hasCue(),
+           "tracks: closing the one on screen shows the other");
+    // An edit after the close, then undo both: the edit first, then the close.
+    auto edited = a.getPad (quietPad);
+    edited.gainDb = -12.0f;
+    a.setPad (quietPad, edited, "Gain"); // one undo step, as the UI makes it
+    CHECK (a.undo() && near (a.getPad (quietPad).gainDb, quietSlice.gainDb), "tracks: the later edit undoes first");
+    CHECK (a.undo() && a.getActiveTrack() == loudId && a.getTracks().size() == 2 && a.getPad (loudPad).hasCue()
+               && a.hasSample() && near (a.getSample()->lengthSec(), a.getTrackSample (loudId)->lengthSec()),
+           "tracks: then the close: the closed one is back on screen");
+    settle (a);
+    CHECK (hit (a, loudPad) > 0.3f, "tracks: and plays");
 }
 
 int main()

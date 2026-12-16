@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <bitset>
+#include <map>
+#include <set>
 
 #include "Pattern.h"
 #include "Sequence.h"
@@ -125,7 +127,7 @@ public:
     std::vector<TrackInfo> getTracks() const; // by id: the order they came in
     int getActiveTrack() const { return activeTrack; }
     bool showTrack (int id);                  // puts it on screen; false while a job runs
-    void removeTrack (int id);                // and clears its pads
+    void removeTrack (int id);                // and clears its pads; one undo step brings both back
     void addTrack (const juce::File&);        // a new track beside the others
     void addTracks (const juce::Array<juce::File>&); // several: loaded one after another, the first shown
     const chop::LoadedSample* getTrackSample (int id) const; // nullptr while missing or loading
@@ -313,6 +315,8 @@ private:
         int key = 0;
         bool minor = false, bpmFromUser = false, keyFromUser = false;
         juce::String name;
+        int reopenTrack = -1; // applying this entry brings back that closed track (undoing a close); ids start at 0
+        int closeTrack = -1;  // applying this entry closes that track again (redoing a close)
     };
     std::array<int, chop::kNumPads> padNote {};
     std::vector<HistoryEntry> undoStack, redoStack;
@@ -378,6 +382,16 @@ private:
         juce::File original, library, missing;
     };
     std::vector<Track> parked;
+    // Closed tracks, audio and all, kept while an undo or redo step can still bring them back.
+    struct ClosedTrack
+    {
+        Track track;
+        bool wasActive = false;
+    };
+    std::map<int, ClosedTrack> closedTracks;
+    void closeTrackNow (int id);
+    void reopenTrack (int id);
+    void pruneClosedTracks();
     int activeTrack = 0, nextTrackId = 1;
     std::vector<juce::ValueTree> pendingTracks; // saved ones still to load, one after another
     bool loadingTrack = false;

@@ -1764,13 +1764,32 @@ void FlayrChopProcessor::removeTrack (int id)
 {
     if (busy != Busy::None || pendingPadState != nullptr)
         return;
-    clearHistory(); // the steps before would bring back slices of audio that is gone
+    if (id != activeTrack && findParked (id) == nullptr)
+        return;
+    juce::String name;
+    for (const auto& t : getTracks())
+        if (t.id == id)
+            name = t.name;
+    // One undo step: the track (kept in memory, audio and all) and its pads come back together.
+    lastEditName.clear(); // never joins the step before
+    beginEdit ("Close " + name);
+    undoStack.back().reopenTrack = id;
+    lastEditName.clear();
+    closeTrackNow (id);
+    pruneClosedTracks();
+    setStatus ("Closed " + name + ". Undo brings it back");
+}
+
+void FlayrChopProcessor::closeTrackNow (int id)
+{
     for (auto& p : pads)
         if (p.hasCue() && p.track == id)
             p = Pad {};
+    ClosedTrack closed;
     if (id == activeTrack)
     {
-        parkActive();
+        closed.wasActive = true;
+        closed.track = parkActive();
         if (! parked.empty())
         {
             auto next = std::move (parked.front());
@@ -1783,8 +1802,49 @@ void FlayrChopProcessor::removeTrack (int id)
             renderer.request (currentRenderSettings());
     }
     else
-        parked.erase (std::remove_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; }), parked.end());
+    {
+        const auto it = std::find_if (parked.begin(), parked.end(), [id] (const Track& t) { return t.id == id; });
+        if (it == parked.end())
+            return;
+        closed.track = std::move (*it);
+        parked.erase (it);
+    }
+    closedTracks[id] = std::move (closed);
     publishPads();
+}
+
+void FlayrChopProcessor::reopenTrack (int id)
+{
+    const auto it = closedTracks.find (id);
+    if (it == closedTracks.end())
+        return;
+    auto closed = std::move (it->second);
+    closedTracks.erase (it);
+    if (closed.wasActive) // back on screen, where it was
+    {
+        if (auto shown = parkActive(); shown.sample != nullptr || shown.missing != juce::File())
+            parked.push_back (std::move (shown));
+        unpark (std::move (closed.track));
+        stop();
+        setPlayhead (0.0);
+        if (source != nullptr)
+            renderer.request (currentRenderSettings());
+    }
+    else
+        parked.push_back (std::move (closed.track));
+}
+
+void FlayrChopProcessor::pruneClosedTracks()
+{
+    std::set<int> wanted;
+    for (const auto* stack : { &undoStack, &redoStack })
+        for (const auto& e : *stack)
+        {
+            wanted.insert (e.reopenTrack);
+            wanted.insert (e.closeTrack);
+        }
+    for (auto it = closedTracks.begin(); it != closedTracks.end();)
+        it = wanted.count (it->first) > 0 ? std::next (it) : closedTracks.erase (it);
 }
 
 juce::ValueTree FlayrChopProcessor::trackState (const Track& t) const
@@ -1967,6 +2027,7 @@ void FlayrChopProcessor::beginEdit (const juce::String& name)
     if (undoStack.size() > 64)
         undoStack.erase (undoStack.begin());
     redoStack.clear();
+    pruneClosedTracks(); // a closed track no step can bring back lets its audio go
     lastEditName = name;
     lastEditTime = now;
 }
@@ -1974,6 +2035,10 @@ void FlayrChopProcessor::beginEdit (const juce::String& name)
 void FlayrChopProcessor::applyHistory (const HistoryEntry& e)
 {
     const juce::ScopedValueSetter<bool> guard (restoringHistory, true);
+    if (e.reopenTrack >= 0)
+        reopenTrack (e.reopenTrack);
+    if (e.closeTrack >= 0)
+        closeTrackNow (e.closeTrack);
     pads = e.pads;
     padNote = e.notes;
     if (e.track == activeTrack) // the tempo and key of the track on screen then
@@ -1994,10 +2059,21 @@ bool FlayrChopProcessor::undo()
     if (undoStack.empty())
         return false;
     auto e = undoStack.back();
+    if ((e.reopenTrack >= 0 || e.closeTrack >= 0) && (busy != Busy::None || pendingPadState != nullptr))
+    {
+        setStatus ("Wait for the current job to finish, then undo");
+        return false;
+    }
     undoStack.pop_back();
     if (redoStack.size() < 64)
-        redoStack.push_back (captureHistory (e.name));
+    {
+        auto r = captureHistory (e.name);
+        r.closeTrack = e.reopenTrack;
+        r.reopenTrack = e.closeTrack;
+        redoStack.push_back (std::move (r));
+    }
     applyHistory (e);
+    pruneClosedTracks();
     lastEditName.clear(); // the next edit starts a new step
     setStatus ("Undo " + e.name);
     return true;
@@ -2008,10 +2084,21 @@ bool FlayrChopProcessor::redo()
     if (redoStack.empty())
         return false;
     auto e = redoStack.back();
+    if ((e.reopenTrack >= 0 || e.closeTrack >= 0) && (busy != Busy::None || pendingPadState != nullptr))
+    {
+        setStatus ("Wait for the current job to finish, then redo");
+        return false;
+    }
     redoStack.pop_back();
     if (undoStack.size() < 64)
-        undoStack.push_back (captureHistory (e.name));
+    {
+        auto u = captureHistory (e.name);
+        u.reopenTrack = e.closeTrack;
+        u.closeTrack = e.reopenTrack;
+        undoStack.push_back (std::move (u));
+    }
     applyHistory (e);
+    pruneClosedTracks();
     lastEditName.clear();
     setStatus ("Redo " + e.name);
     return true;
@@ -2022,6 +2109,7 @@ void FlayrChopProcessor::clearHistory()
     undoStack.clear();
     redoStack.clear();
     lastEditName.clear();
+    closedTracks.clear();
 }
 
 bool FlayrChopProcessor::initialise()
@@ -2082,7 +2170,7 @@ bool FlayrChopProcessor::initialise()
     theme.setSettings (savedTheme); // INIT resets the instrument, not the user's palette
     setSequenceRunning (false);
     clearHistory(); // the steps before would bring back slices of audio that is gone
-    setStatus ("Initialized — load a track to start");
+    setStatus ("Initialized: load a track to start");
     sendChangeMessage();
     return true;
 }
