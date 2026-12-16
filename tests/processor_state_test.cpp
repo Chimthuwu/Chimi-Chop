@@ -1103,7 +1103,8 @@ int main()
         // Follow MIDI: the pad the host's last note-on hits becomes the selected pad (issue #7).
         FlayrChopProcessor a;
         a.prepareToPlay (48000.0, 512);
-        CHECK (a.followMidiUI, "follow: should be on by default");
+        CHECK (! a.followMidiUI, "follow: should be off by default (a playing pattern must not move the selection)");
+        a.followMidiUI = true;
         juce::AudioBuffer<float> buf (2, 512);
         auto only = [&] (int pad) { return a.selectedPad == pad && a.getSelection() == std::vector<int> { pad }; };
         // The processor's 30 Hz timer applies a hit, and on a slow CI machine it does not always
@@ -1155,17 +1156,22 @@ int main()
         CHECK (only (1), "follow: keys mode moved the selection to %d", a.selectedPad);
         a.apvts.getParameter ("keys")->setValueNotifyingHost (0.0f);
 
-        // Saved with the project; projects from before the option follow.
+        // Saved with the project; projects from before 1.4 (FOLLOW was on by default then) open with it off.
         a.followMidiUI = false;
         pump (0.2);
         FlayrChopProcessor b;
         reopen (a, b);
         CHECK (waitIdle (b) && ! b.followMidiUI, "follow: off was not restored");
+        a.followMidiUI = true;
+        pump (0.2);
+        auto on = std::make_unique<FlayrChopProcessor>(); // on the heap: a, b and c already fill this frame
+        reopen (a, *on);
+        CHECK (waitIdle (*on) && on->followMidiUI, "follow: on was not restored");
         FlayrChopProcessor c;
-        c.followMidiUI = false;
-        const auto st = projectState (missing);
+        c.followMidiUI = true;
+        const auto st = projectState (missing); // saved as 1.2.0
         c.setStateInformation (st.getData(), (int) st.getSize());
-        CHECK (waitIdle (c) && c.followMidiUI, "follow: an older project should restore it on");
+        CHECK (waitIdle (c) && ! c.followMidiUI, "follow: a project from before 1.4 should open with it off");
     }
 
     {

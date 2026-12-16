@@ -4168,7 +4168,15 @@ void FlayrChopProcessor::applyState (const juce::XmlElement& xml)
     chopModeUI = juce::jlimit (0, 7, (int) ui.getProperty ("chopMode", 0)); // the menu has 8 modes
     chopCountUI = juce::jlimit (4, 64, (int) ui.getProperty ("chopCount", 16));
     snapUI = ui.getProperty ("snap", true);
-    followMidiUI = ui.getProperty ("followMidi", true); // projects from before the option follow too
+    // FOLLOW is off by default since 1.4: a playing pattern kept moving the selection off the pad being
+    // edited. Before that it was on by default, so what older projects saved is that default, not a
+    // choice: they open with it off too.
+    {
+        juce::StringArray v;
+        v.addTokens (root.getProperty ("version").toString(), ".", "");
+        const bool fromBefore14 = v[0].getIntValue() < 1 || (v[0].getIntValue() == 1 && v[1].getIntValue() < 4);
+        followMidiUI = ! fromBefore14 && (bool) ui.getProperty ("followMidi", false);
+    }
     const auto stepsText = ui.getProperty ("sequence").toString();
     if (stepsText.isNotEmpty())
     {

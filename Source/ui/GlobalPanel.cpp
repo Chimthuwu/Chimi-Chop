@@ -39,7 +39,7 @@ GlobalPanel::GlobalPanel (FlayrChopProcessor& p) : proc (p)
     addAndMakeVisible (followBtn);
     followBtn.setButtonText ("FOLLOW");
     followBtn.setClickingTogglesState (true);
-    followBtn.setTooltip ("A pad played from your controller or the DAW becomes the selected pad");
+    followBtn.setTooltip ("On: a pad played from your controller or the DAW becomes the selected pad. Off (the default): notes play pads without changing the one you're editing.");
     followBtn.onClick = [this] { proc.followMidiUI = followBtn.getToggleState(); };
 
     addAndMakeVisible (repitchBtn);

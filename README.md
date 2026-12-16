@@ -178,8 +178,9 @@ project doesn't separate again.
    minimum size grows with the workspace so all controls fit. Use **A?D** to show or hide banks. Click a bank's header to set the computer-keyboard bank and **Float Bank**
    to open it separately. Use **Always on Top** to pin it and **Reattach** to put it back in the
    workspace. Shift-click pads to select across banks. Drag to move, Alt-drag to copy, or hold
-   Alt+Shift to move across windows. The bank menu selects or clears just that bank. With
-   **FOLLOW MIDI** enabled, the inspector follows MIDI hits. To remap a pad, click its note in
+   Alt+Shift to move across windows. The bank menu selects or clears just that bank. MIDI from
+   your controller or DAW plays pads without changing the one you're editing; switch on **FOLLOW**
+   (GLOBAL tab) to have the inspector follow MIDI hits instead. To remap a pad, click its note in
    the inspector and play the new note.
 5. Set the **KEY** and **TEMPO** you want. If a detection is off (marked **?** when unsure),
    click the BPM or key for alternatives, use **/2**, **x2** or **TAP**, or type the tempo in.

@@ -189,6 +189,8 @@ int main()
         };
 
         std::printf ("Follow MIDI default: %d\n", (int) proc.followMidiUI);
+        check (! proc.followMidiUI, "FOLLOW MIDI is off by default");
+        proc.followMidiUI = true; // what follows is the behaviour with it on
         const std::pair<std::vector<std::pair<int, int>>, int> seq[] = {
             { { { 5, 100 } }, 5 },                     // one hit
             { { { 1, 90 }, { 12, 70 } }, 12 },         // two in a block: the last wins

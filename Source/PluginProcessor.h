@@ -249,7 +249,9 @@ public:
     int bank = 0;
     int chopModeUI = 0, chopCountUI = 16;
     bool snapUI = true;
-    bool followMidiUI = true; // Follow MIDI: a pad played from the host's MIDI becomes the selected pad
+    // Follow MIDI: a pad played from the host's MIDI becomes the selected pad. Off by default, so a
+    // playing pattern doesn't pull the editor away from the pad being tweaked.
+    bool followMidiUI = false;
 
     // The live palette for this instance. Message thread only: it is written by the appearance panel
     // and the project-state restore, read by every UI component and by the LookAndFeel.
