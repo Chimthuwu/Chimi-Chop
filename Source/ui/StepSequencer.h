@@ -8,9 +8,10 @@ namespace ui
 // The step row: sixteen steps that play a pad (a slice is a pad) or, when a step names no pad, a
 // MIDI note (so the multisampler can play it). The built-in rhythms fill it as presets; push a step
 // to add it or take it out. Every step shows its velocity (cyan fill), pitch (pink dash, scaled to the
-// row's range) and gate (purple-pink bar) at once. Dragging a step edits one thing at a time, chosen
-// by the VELOCITY / PAD-KEY / GATE mode selector: velocity, the pad or key it plays, or how long it is
-// held. The
+// row's range) and gate (purple-pink bar) at once, and its CHANCE in the corner when it isn't
+// certain to play. Dragging a step edits one thing at a time, chosen by the VELOCITY / PAD-KEY /
+// GATE / CHANCE mode selector: velocity, the pad or key it plays, how long it is held, or how likely
+// it is to play each time the row comes round. The
 // selected step's pad, note, length and velocity can still be set precisely below. It runs in time
 // with the host, like the patterns used to.
 class StepSequencer : public juce::Component
@@ -57,9 +58,9 @@ private:
     juce::Slider velocity { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     std::unique_ptr<DragChip> chip;
 
-    enum class DragMode { Velocity, PadKey, Gate };
+    enum class DragMode { Velocity, PadKey, Gate, Chance };
     DragMode dragMode = DragMode::Velocity;
-    std::array<juce::TextButton, 3> modeBtns;
+    std::array<juce::TextButton, 4> modeBtns;
     std::vector<std::pair<int, int>> dragTargets; // (pad, note) pairs for a PAD/KEY drag
     int dragStartIndex = -1;
 

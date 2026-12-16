@@ -18,6 +18,7 @@ multi-selection and the appearance popover.
 | `after-fx.png` | 1240 × 860 | Pad FX open: the parametric EQ curve replaces the pad grid, the effect knobs replace level / pan / filter, and the FX button has become a return arrow |
 | `after-pad-fxdot.png` | 1240 × 860 | PAD with effects set on the selected pad: the FX button carries a dot |
 | `after-global.png` | 1240 × 873 | GLOBAL workspace: the sixteen-step row (preset, rate, gate, START and the Drag MIDI chip) above the envelopes / LFO + RANDOM tabs, the two rows of knobs (volume, filter, velocity, OTT / pitch, attack, release), toggle group with STRETCH/REPITCH, Quantize, Auto-Chop, and the four-stem compact mixer |
+| `after-global-lfo.png` | 1240 × 897 | GLOBAL with LFO + RANDOM open: the LFO's scope beside its wave buttons (dimmed: it moves nothing yet), and the random's card |
 | `after-global-min.png` / `after-global-max.png` | 1040 × 873 / 1600 × 1000 | GLOBAL at the minimum and an expanded window (controls and mixer scale with the height) |
 | `after-stems-tab.png` | 1240 × 873 | STEMS workspace: the dedicated four-across channel rack |
 | `after-stems-min-tab.png` / `after-stems-max-tab.png` | 1040 × 873 / 1600 × 1000 | STEMS at the minimum and an expanded window |

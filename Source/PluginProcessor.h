@@ -252,6 +252,9 @@ public:
     // Follow MIDI: a pad played from the host's MIDI becomes the selected pad. Off by default, so a
     // playing pattern doesn't pull the editor away from the pad being tweaked.
     bool followMidiUI = false;
+    // The instrument LFO's place in its cycle (0..1), for the editor's scope; -1 while it moves nothing
+    // and so doesn't run. Written by the audio thread every block.
+    std::atomic<float> lfoPhaseUI { -1.0f };
 
     // The live palette for this instance. Message thread only: it is written by the appearance panel
     // and the project-state restore, read by every UI component and by the LookAndFeel.
@@ -481,7 +484,9 @@ private:
     std::atomic<int> sequencePreset { 0 }, sequenceRate { 1 }, sequenceStep { -1 }, sequencePadCount { 0 };
     std::atomic<bool> sequenceRunning { false };
     std::atomic<float> sequenceGate { 0.8f };
-    std::array<std::atomic<uint32_t>, chop::Sequence::numSteps> sequenceData {};
+    std::array<std::atomic<uint64_t>, chop::Sequence::numSteps> sequenceData {};
+    static_assert (std::atomic<uint64_t>::is_always_lock_free, "a step is read on the audio thread");
+    chop::StepDice stepDice; // audio thread: each step's CHANCE
     std::array<std::atomic<int>, chop::kNumPads> sequencePads {};
     std::array<StepOff, 64> stepOffs {};
     chop::ms::ModRunner stepLfo, stepRandom; // the instrument's, sampled for the row

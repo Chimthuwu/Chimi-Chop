@@ -546,6 +546,7 @@ static void testSequencePersistence (FlayrChopProcessor& proc)
     custom.velocity = 64;
     custom.length = 2;
     custom.gate = 25;
+    custom.chance = 40;
     proc.setStep (7, custom);
     proc.setSequenceRate (2);
     proc.setSequenceGate (0.5f);
@@ -557,7 +558,8 @@ static void testSequencePersistence (FlayrChopProcessor& proc)
     copy->prepareToPlay (48000.0, 512);
     copy->setStateInformation (state.getData(), (int) state.getSize());
     const auto restored = copy->getStep (7);
-    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2 && restored.gate == 25, "sequence: the edited step is saved");
+    CHECK (restored.note == 72 && restored.velocity == 64 && restored.length == 2 && restored.gate == 25 && restored.chance == 40,
+           "sequence: the edited step is saved (chance %d)", (int) restored.chance);
     CHECK (copy->getSequenceRate() == 2 && near (copy->getSequenceGate(), 0.5), "sequence: rate and gate are saved");
     CHECK (! copy->isSequenceRunning(), "sequence: a restored project does not start playing by itself");
 
@@ -574,7 +576,7 @@ static void testSequencePersistence (FlayrChopProcessor& proc)
         {
             juce::StringArray f;
             f.addTokens (t, ",", "");
-            if (f.size() == 5)
+            while (f.size() > 4)
                 f.remove (4);
             legacy.add (f.joinIntoString (","));
         }
@@ -586,7 +588,7 @@ static void testSequencePersistence (FlayrChopProcessor& proc)
         legacyProc->prepareToPlay (48000.0, 512);
         legacyProc->setStateInformation (legacyState.getData(), (int) legacyState.getSize());
         const auto step = legacyProc->getStep (7);
-        CHECK (step.note == 72 && step.velocity == 64 && step.gate == -1,
+        CHECK (step.note == 72 && step.velocity == 64 && step.gate == -1 && step.chance == 100,
                "sequence: a four-field step loads and follows the global gate (note %d vel %d gate %d len %d pad %d)",
                (int) step.note, (int) step.velocity, (int) step.gate, (int) step.length, (int) step.pad);
         CHECK (near (step.gateFraction (legacyProc->getSequenceGate()), legacyProc->getSequenceGate()),
@@ -733,6 +735,32 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
     st.gate = 35;
     const auto gated = chop::Sequence::unpack (chop::Sequence::pack (st));
     CHECK (gated.gate == 35 && gated.velocity == 96 && gated.note == 67, "sequence: a step's own gate round trips in the packed form");
+    CHECK (back.chance == 100, "sequence: a step plays every time unless told otherwise");
+    {
+        auto maybe = st;
+        maybe.chance = 37;
+        maybe.gate = 100;
+        maybe.note = 127;
+        maybe.length = chop::Step::maxLength;
+        const auto m = chop::Sequence::unpack (chop::Sequence::pack (maybe));
+        CHECK (m.chance == 37 && m.gate == 100 && m.note == 127 && m.length == chop::Step::maxLength && m.velocity == 96,
+               "sequence: chance round trips in the packed form beside full-width fields");
+        maybe.chance = 250;
+        CHECK (chop::Sequence::unpack (chop::Sequence::pack (maybe)).chance == 100, "sequence: chance is clamped to 100");
+        // The dice: 0 never, 100 always, 50 about half the time.
+        chop::StepDice dice;
+        int never = 0, always = 0, half = 0, quarter = 0;
+        for (int i = 0; i < 10000; ++i)
+        {
+            never += dice.plays (0) ? 1 : 0;
+            always += dice.plays (100) ? 1 : 0;
+            half += dice.plays (50) ? 1 : 0;
+            quarter += dice.plays (25) ? 1 : 0;
+        }
+        CHECK (never == 0 && always == 10000, "sequence: 0 %% never plays, 100 %% always (%d, %d)", never, always);
+        CHECK (half > 4700 && half < 5300 && quarter > 2200 && quarter < 2800,
+               "sequence: 50 %% and 25 %% play about that often (%d, %d of 10000)", half, quarter);
+    }
     CHECK (near (gated.gateFraction (0.8f), 0.35), "sequence: an explicit gate overrides the global one");
     CHECK (near (back.gateFraction (0.8f), 0.8) && back.gate == -1, "sequence: a step without its own gate follows the global one");
     chop::Step wild;
@@ -789,6 +817,34 @@ static void testSequence (const juce::File& wav, const juce::File& dir)
         peak = juce::jmax (peak, audio.getMagnitude (0, 512));
     }
     CHECK (peak > 0.0f, "sequence: a running row plays the pads");
+
+    // A row whose every step has 0 % chance plays nothing.
+    {
+        proc.setSequenceRunning (false);
+        midi.clear();
+        proc.processBlock (audio, midi);
+        for (int i = 0; i < chop::Sequence::numSteps; ++i)
+        {
+            auto step = proc.getStep (i);
+            step.chance = 0;
+            proc.setStep (i, step);
+        }
+        for (int b = 0; b < 40; ++b) // let anything still ringing die away
+        {
+            midi.clear();
+            proc.processBlock (audio, midi);
+        }
+        proc.setSequenceRunning (true);
+        float silentPeak = 0.0f;
+        for (int b = 0; b < 80; ++b)
+        {
+            midi.clear();
+            proc.processBlock (audio, midi);
+            silentPeak = juce::jmax (silentPeak, audio.getMagnitude (0, 512));
+        }
+        CHECK (silentPeak == 0.0f, "sequence: steps at 0 %% chance never play (peak %f)", (double) silentPeak);
+        proc.applySequencePreset (0);
+    }
     CHECK (proc.getSequenceStep() >= 0 && proc.getSequenceStep() < 16, "sequence: the step indicator moves (%d)", proc.getSequenceStep());
 
     // Stopping silences the notes it started.

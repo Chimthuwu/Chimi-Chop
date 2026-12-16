@@ -130,15 +130,16 @@ void migrateLegacyEnvelopes (juce::ValueTree& sample, float globalAttack, float 
     }
 }
 
-// The step row as text: a step is "pad,note,velocity,length,gate", a space between steps. A whole
-// step goes in one property and stays one number, so damage is a step at a time. Projects saved
-// before per-step gate have four fields: those steps follow the global gate (gate -1).
+// The step row as text: a step is "pad,note,velocity,length,gate,chance", a space between steps. A
+// whole step goes in one property and stays one number, so damage is a step at a time. Projects
+// saved before per-step gate have four fields (they follow the global gate, gate -1), and before
+// per-step chance five (they always play).
 juce::String sequenceToString (const chop::Sequence& s)
 {
     juce::StringArray parts;
     for (const auto& st : s.steps)
         parts.add (juce::String ((int) st.pad) + "," + juce::String ((int) st.note) + "," + juce::String ((int) st.velocity)
-                   + "," + juce::String ((int) st.length) + "," + juce::String ((int) st.gate));
+                   + "," + juce::String ((int) st.length) + "," + juce::String ((int) st.gate) + "," + juce::String ((int) st.chance));
     return parts.joinIntoString (" ");
 }
 chop::Sequence sequenceFromString (const juce::String& text)
@@ -150,14 +151,15 @@ chop::Sequence sequenceFromString (const juce::String& text)
     {
         juce::StringArray f;
         f.addTokens (parts[i], ",", "");
-        if (f.size() != 4 && f.size() != 5)
+        if (f.size() < 4 || f.size() > 6)
             continue;
         chop::Step st;
         st.pad = (int8_t) juce::jlimit (-1, 127, f[0].getIntValue());
         st.note = (int8_t) juce::jlimit (-1, 127, f[1].getIntValue());
         st.velocity = (uint8_t) juce::jlimit (0, 127, f[2].getIntValue());
         st.length = (uint8_t) juce::jlimit (1, chop::Step::maxLength, f[3].getIntValue());
-        st.gate = f.size() == 5 ? (int8_t) juce::jlimit (-1, 100, f[4].getIntValue()) : (int8_t) -1;
+        st.gate = f.size() >= 5 ? (int8_t) juce::jlimit (-1, 100, f[4].getIntValue()) : (int8_t) -1;
+        st.chance = f.size() >= 6 ? (uint8_t) juce::jlimit (0, 100, f[5].getIntValue()) : (uint8_t) 100;
         st.sanitise();
         s.steps[(size_t) i] = st;
     }
@@ -684,6 +686,8 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
         noteAmount = mods.lfoSteps[1] * vL + mods.randomSteps[1] * vR;
         velocityAmount = mods.lfoSteps[2] * vL + mods.randomSteps[2] * vR;
         stepLfo.advance (mods.lfo.cyclesPerSecond (bpmNow) * n / sr, mods.lfo, false);
+        if (! mods.lfo.used()) // the LFO moves only the row: its runner is the one to show
+            lfoPhaseUI.store ((float) stepLfo.phase, std::memory_order_relaxed);
         stepRandom.advance (mods.random.cyclesPerSecond (bpmNow) * n / sr, mods.random, true);
     }
 
@@ -699,7 +703,7 @@ void FlayrChopProcessor::generateSequence (juce::MidiBuffer& midi, int n, double
         const int stepInLoop = (int) (((s % chop::Sequence::numSteps) + chop::Sequence::numSteps) % chop::Sequence::numSteps);
         sequenceStep.store (stepInLoop);
         auto st = chop::Sequence::unpack (sequenceData[(size_t) stepInLoop].load (std::memory_order_relaxed));
-        if (! st.plays())
+        if (! st.plays() || ! stepDice.plays (st.chance))
             continue;
 
         int pad = st.pad, note = st.note;
@@ -1019,6 +1023,7 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     sampler.setSpread (spread);
     if (! modulating)
     {
+        lfoPhaseUI.store (-1.0f, std::memory_order_relaxed);
         auto ctl = multiControls;
         ctl.bpm = modBpm;
         ctl.pan = basePan;
@@ -1033,13 +1038,20 @@ void FlayrChopProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const auto& osc = o == 0 ? globalMods.lfo : globalMods.random;
             auto& runner = o == 0 ? globalLfo : globalRandom;
             if (! osc.used())
+            {
+                const auto& steps = globalMods.lfoSteps;
+                if (o == 0 && std::all_of (steps.begin(), steps.end(), [] (float a) { return a == 0.0f; }))
+                    lfoPhaseUI.store (-1.0f, std::memory_order_relaxed); // the row's runner shows it otherwise
                 continue;
+            }
             const bool random = o == 1;
             if (osc.sync && playing && hasPpq && bpm > 0.0) // on the host's beat
                 runner.setPhase ((ppq + at * bpm / 60.0 / rate) / chop::ms::kSyncBeats[(size_t) osc.division], osc, random);
             // Per note, each voice has its own value for what moves a voice; the rest moves here.
             out.add (osc, runner.value (osc, random), chop::ms::numModTargets, random && perNote ? chop::ms::numPadModTargets : 0);
             runner.advance (osc.cyclesPerSecond (modBpm) * len / rate, osc, random);
+            if (o == 0)
+                lfoPhaseUI.store ((float) runner.phase, std::memory_order_relaxed);
         }
         auto ctl = multiControls;
         ctl.gain *= out.gain;

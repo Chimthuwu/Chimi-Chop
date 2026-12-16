@@ -22,6 +22,7 @@ struct Step
     int8_t note = -1;     // 0..127, when pad is -1
     uint8_t length = 1;   // in steps, 1..maxLength
     int8_t gate = -1;     // -1: follow the global gate; 0..100: this step's own, in percent
+    uint8_t chance = 100; // 0..100: how likely it plays, each time the row comes round to it
 
     bool plays() const { return velocity > 0 && (pad >= 0 || note >= 0); }
 
@@ -35,6 +36,7 @@ struct Step
         velocity = (uint8_t) std::min (127, (int) velocity);
         length = (uint8_t) std::max (1, std::min (maxLength, length == 0 ? 1 : (int) length));
         gate = (int8_t) std::max (-1, std::min (100, (int) gate));
+        chance = (uint8_t) std::min (100, (int) chance);
     }
 };
 
@@ -54,16 +56,17 @@ struct Sequence
     void clear() { steps = {}; }
 
     // One number a step, for the audio thread (a whole step changes at once, never half of one):
-    // velocity 7 bits, gate+1 7, pad+1 7, note+1 8, length-1 2 — 31 of the 32 bits. The packed
-    // form is memory-only (projects save the step as text), so repacking it breaks nothing saved.
-    static uint32_t pack (const Step& step)
+    // velocity 7 bits, gate+1 7, pad+1 7, note+1 8, length-1 2, chance 7 — 38 bits, so 64-bit
+    // (lock-free on every platform we build for). The packed form is memory-only (projects save
+    // the step as text), so repacking it breaks nothing saved.
+    static uint64_t pack (const Step& step)
     {
         Step s = step;
         s.sanitise();
-        return (uint32_t) s.velocity | ((uint32_t) (s.gate + 1) << 7) | ((uint32_t) (s.pad + 1) << 14)
-               | ((uint32_t) (s.note + 1) << 21) | ((uint32_t) (s.length - 1) << 29);
+        return (uint64_t) s.velocity | ((uint64_t) (s.gate + 1) << 7) | ((uint64_t) (s.pad + 1) << 14)
+               | ((uint64_t) (s.note + 1) << 21) | ((uint64_t) (s.length - 1) << 29) | ((uint64_t) s.chance << 31);
     }
-    static Step unpack (uint32_t v)
+    static Step unpack (uint64_t v)
     {
         Step s;
         s.velocity = (uint8_t) (v & 0x7fu);
@@ -71,8 +74,26 @@ struct Sequence
         s.pad = (int8_t) ((int) ((v >> 14) & 0x7fu) - 1);
         s.note = (int8_t) ((int) ((v >> 21) & 0xffu) - 1);
         s.length = (uint8_t) ((int) ((v >> 29) & 0x3u) + 1);
+        s.chance = (uint8_t) ((v >> 31) & 0x7fu);
         s.sanitise();
         return s;
+    }
+};
+
+// The dice a step's CHANCE is rolled with: one roll each time the row reaches a step, on the audio
+// thread, so no allocation and no locks. Seeded once; the rolls of a run are its own.
+struct StepDice
+{
+    uint32_t seed = 0x9e3779b9u;
+
+    bool plays (int chance)
+    {
+        if (chance >= 100)
+            return true;
+        if (chance <= 0)
+            return false;
+        seed = seed * 1664525u + 1013904223u;
+        return (int) ((seed >> 8) % 100u) < chance;
     }
 };
 

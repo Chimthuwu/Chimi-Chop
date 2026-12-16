@@ -98,7 +98,8 @@ instrument; the workspace below it changes with what you are doing.
   and down on it for its velocity (or, with the mode above the row, its **PAD / KEY** or its **GATE**),
   and set the selected step's pad, note, length, velocity and gate in the row below. Every step
   shows all three at once: velocity as a cyan fill, its pad or key as a pink dash at its pitch, and
-  its gate as a purple bar along the bottom. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
+  its gate as a purple bar along the bottom. **CHANCE** sets how likely a step is to play each time
+  the row comes round (100 % always, 50 % one time in two); a step below 100 % shows it in its corner. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
   Stutter) fill the row as presets, and editing a step makes it **CUSTOM** from there. **START**
   runs it in time with the host tempo and position (free-running at the track tempo when the host
   is stopped); it plays the selected pads (two or more), otherwise every chopped pad in the current
@@ -113,7 +114,7 @@ instrument; the workspace below it changes with what you are doing.
   multiband upward/downward compressor on the output (three bands, high downward thresholds so it
   mostly lifts what is quiet, with the mids lifted a little less for a smile shape); 0 % is off.
   The **ENVELOPES / LFO + RANDOM** switch shows the instrument's amp, filter and pitch envelopes,
-  or an LFO and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
+  or an LFO (with a scope of its wave, scrolling while it runs) and random (sample and hold) that move volume, pan, cutoff, pitch, play start, select
   and glide on the pads, and the PAD, NOTE and VELOCITY each step of the row plays. **PER NOTE** on
   the random and **+/- PER NOTE** on the envelopes make every hit vary at random on its own.
 

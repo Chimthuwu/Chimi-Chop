@@ -132,11 +132,12 @@ StepSequencer::StepSequencer (FlayrChopProcessor& p) : proc (p)
         refreshGateReadout();
     };
 
-    const char* modeNames[] = { "VELOCITY", "PAD / KEY", "GATE" };
+    const char* modeNames[] = { "VELOCITY", "PAD / KEY", "GATE", "CHANCE" };
     const char* modeTips[] = { "Drag up and down on a step to change its velocity",
                                "Drag up and down on a step to scrub through its pads and mapped keys",
-                               "Drag up and down on a step to change how long it is held (its gate)" };
-    for (int i = 0; i < 3; ++i)
+                               "Drag up and down on a step to change how long it is held (its gate)",
+                               "Drag up and down on a step to change how likely it is to play each time round: 100 % always, 50 % one time in two" };
+    for (int i = 0; i < (int) modeBtns.size(); ++i)
     {
         auto& b = modeBtns[(size_t) i];
         addAndMakeVisible (b);
@@ -390,6 +391,14 @@ void StepSequencer::mouseDrag (const juce::MouseEvent& e)
     if (cell.getHeight() <= 0)
         return;
 
+    if (dragMode == DragMode::Chance)
+    {
+        // Only the chance moves; a rest stays a rest.
+        const float fraction = juce::jlimit (0.0f, 1.0f, 1.0f - (float) (e.position.y - cell.getY()) / (float) cell.getHeight());
+        editSelected ([fraction] (Step& st) { st.chance = (uint8_t) juce::jlimit (0, 100, (int) std::lround (100.0 * fraction)); });
+        return;
+    }
+
     if (dragMode == DragMode::Gate)
     {
         // Only the gate moves: velocity, target and length are untouched, rests stay rests.
@@ -434,7 +443,7 @@ void StepSequencer::mouseDrag (const juce::MouseEvent& e)
 
 void StepSequencer::mouseUp (const juce::MouseEvent& e)
 {
-    if (pressed >= 0 && dragMode != DragMode::Gate && ! e.mouseWasDraggedSinceMouseDown() && wasPlaying)
+    if (pressed >= 0 && dragMode != DragMode::Gate && dragMode != DragMode::Chance && ! e.mouseWasDraggedSinceMouseDown() && wasPlaying)
     {
         auto st = proc.getStep (pressed);
         st.velocity = 0;
@@ -589,9 +598,25 @@ void StepSequencer::paint (juce::Graphics& g)
         g.setColour (s == selected ? theme.accent() : (s % 4 == 0 ? theme.border() : theme.borderSoft()));
         g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, s == selected ? 2.0f : 1.0f);
 
-        g.setColour (dim.withAlpha (0.75f));
-        g.setFont (font (textMicro - 0.5f, true));
-        g.drawText (juce::String (s + 1), numberRow, juce::Justification::topLeft, false);
+        const auto microFont = font (textMicro - 0.5f, true);
+        g.setFont (microFont);
+        // A step that may not play says how likely it is, in the corner (brighter while CHANCE is the
+        // mode). Where the cell is too narrow for both, the chance wins over the step number.
+        const bool showChance = plays && (st.chance < 100 || dragMode == DragMode::Chance);
+        const juce::String chanceText = juce::String ((int) st.chance) + "%", numberText (s + 1);
+        const bool roomForBoth = juce::GlyphArrangement::getStringWidth (microFont, chanceText)
+                                     + juce::GlyphArrangement::getStringWidth (microFont, numberText) + 3.0f
+                                 <= numberRow.getWidth();
+        if (! showChance || roomForBoth)
+        {
+            g.setColour (dim.withAlpha (0.75f));
+            g.drawText (numberText, numberRow, juce::Justification::topLeft, false);
+        }
+        if (showChance)
+        {
+            g.setColour (warn.withAlpha (dragMode == DragMode::Chance ? 1.0f : 0.85f));
+            g.drawText (chanceText, numberRow, roomForBoth ? juce::Justification::topRight : juce::Justification::centredTop, false);
+        }
 
         g.setFont (font (plays ? 11.0f : 9.5f, plays));
         const juce::String name = st.pad >= 0 ? padLabel (st.pad) : noteName (juce::jlimit (0, 127, (int) st.note));
@@ -610,7 +635,7 @@ void StepSequencer::paint (juce::Graphics& g)
 void StepSequencer::paintOverChildren (juce::Graphics& g)
 {
     // Each drag-mode button carries its lane's colour, so the buttons double as the legend.
-    const juce::Colour colours[] = { proc.theme.accent(), proc.theme.stepNote(), proc.theme.stepGate() };
+    const juce::Colour colours[] = { proc.theme.accent(), proc.theme.stepNote(), proc.theme.stepGate(), warn };
     for (size_t i = 0; i < modeBtns.size(); ++i)
     {
         const auto r = modeBtns[i].getBounds().toFloat();

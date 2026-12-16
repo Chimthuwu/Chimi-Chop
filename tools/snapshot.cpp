@@ -1379,9 +1379,18 @@ int main (int argc, char** argv)
             // The GLOBAL tab now holds the step row: filled from a preset, so the shot shows steps.
             proc.applySequencePreset (4);
             proc.setSequenceRunning (false);
+            for (const auto [step, chance] : { std::pair<int, int> { 4, 50 }, std::pair<int, int> { 10, 25 } }) // CHANCE shows in the corner
+                if (auto st = proc.getStep (step); st.plays())
+                {
+                    st.chance = (uint8_t) chance;
+                    proc.setStep (step, st);
+                }
             e->refreshAll();
             e->setWorkspaceTab (1);
             writeShot ("-global");
+            e->showModulators (true); // the LFO + RANDOM page, its scope included
+            writeShot ("-global-lfo");
+            e->showModulators (false);
             e->setWorkspaceTab (2);
             writeShot ("-stems-tab");
             e->setWorkspaceTab (0);
