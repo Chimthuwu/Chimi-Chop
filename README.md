@@ -95,7 +95,9 @@ instrument; the workspace below it changes with what you are doing.
 - **GLOBAL.** A sixteen-step row sits at the top: each step plays a pad (a slice is a pad) or, when
   it names none, a MIDI note for the multisampler. Push a step to add it or take it out, drag up
   and down on it for its velocity (or, with the mode above the row, its **PAD / KEY** or its **GATE**),
-  and set the selected step's pad, note, length, velocity and gate in the row below. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
+  and set the selected step's pad, note, length, velocity and gate in the row below. Every step
+  shows all three at once: velocity as a cyan fill, its pad or key as a pink dash at its pitch, and
+  its gate as a purple bar along the bottom. The built-in rhythms (Up, Down, Up-Down, Random, 8ths, Gallop, Offbeat, 3-3-2,
   Stutter) fill the row as presets, and editing a step makes it **CUSTOM** from there. **START**
   runs it in time with the host tempo and position (free-running at the track tempo when the host
   is stopped); it plays the selected pads (two or more), otherwise every chopped pad in the current
